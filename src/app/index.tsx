@@ -6,7 +6,14 @@ export default function Index() {
   if (loading) return null;
   if (!profile) return <Redirect href="/login" />;
 
-  if (profile.role === 'asisten' && profile.approvalStatus === 'pending') {
+  if (profile.role === 'aslab') {
+    return <Redirect href="/labs" />;
+  }
+
+  if (
+    (profile.role === 'asprak' || profile.role === 'asisten') &&
+    profile.approvalStatus === 'pending'
+  ) {
     return <Redirect href="/pending" />;
   }
 

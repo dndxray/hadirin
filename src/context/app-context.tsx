@@ -28,7 +28,7 @@ export function AppProvider({ children }: PropsWithChildren) {
             id: profile.uid,
             name: profile.name,
             identifier: profile.email,
-            role: profile.role,
+            role: (profile.role === 'asprak' ? 'asisten' : profile.role) as Role,
           }
         : null,
     [profile],

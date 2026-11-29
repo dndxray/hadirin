@@ -14,7 +14,8 @@ export default function TabLayout() {
     return <Redirect href="/login" />;
   }
 
-  if (profile?.role === 'asisten' && profile.approvalStatus === 'pending') {
+  const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
+  if (isAsisten && profile?.approvalStatus === 'pending') {
     return <Redirect href="/pending" />;
   }
 

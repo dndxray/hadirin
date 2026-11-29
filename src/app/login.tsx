@@ -1,6 +1,6 @@
-
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { Pressable, Text } from 'react-native';
 
 import { AuthShell } from '@/components/auth-layout';
@@ -15,13 +15,16 @@ import { useApp } from '@/context/app-context';
 import { authErrorMessage, useAuth } from '@/context/auth-context';
 import type { Role } from '@/types/attendance';
 
+type IconName = ComponentProps<typeof Ionicons>['name'];
+
 const roleOptions: {
   value: Role;
   label: string;
-  icon: 'school-outline' | 'clipboard-outline';
+  icon: IconName;
 }[] = [
   { value: 'praktikan', label: 'Praktikan', icon: 'school-outline' },
-  { value: 'asisten', label: 'Asisten', icon: 'clipboard-outline' },
+  { value: 'asprak', label: 'Asprak', icon: 'clipboard-outline' },
+  { value: 'aslab', label: 'Aslab', icon: 'shield-checkmark-outline' },
 ];
 
 export default function LoginScreen() {
@@ -45,13 +48,18 @@ export default function LoginScreen() {
 
     try {
       const p = await login(email, password, role);
-      setDummyUser(p.role);
+      setDummyUser(p.role === 'praktikan' ? 'praktikan' : 'asisten');
 
-      router.replace(
-        p.role === 'asisten' && p.approvalStatus === 'pending'
-          ? '/pending'
-          : '/home'
-      );
+      if (p.role === 'aslab') {
+        router.replace('/labs');
+      } else if (
+        (p.role === 'asprak' || p.role === 'asisten') &&
+        p.approvalStatus === 'pending'
+      ) {
+        router.replace('/pending');
+      } else {
+        router.replace('/home');
+      }
     } catch (e) {
       setError(
         e instanceof Error && !('code' in e)

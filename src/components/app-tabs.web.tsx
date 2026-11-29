@@ -19,6 +19,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authColors } from '@/components/auth-ui';
+import { useAuth } from '@/context/auth-context';
 import { useRole, type Role } from '@/hooks/use-role';
 
 import { ThemedText } from './themed-text';
@@ -27,31 +28,53 @@ type IconName = keyof typeof Ionicons.glyphMap;
 
 export default function AppTabs() {
   const role = useRole();
+  const { profile } = useAuth();
+  const isAslab = profile?.role === 'aslab';
+  const isAsisten =
+    role === 'asisten' ||
+    profile?.role === 'asprak' ||
+    profile?.role === 'asisten';
 
   return (
     <Tabs style={{ flex: 1 }}>
       <TabSlot style={{ flex: 1, width: '100%' }} />
       <TabList asChild>
-        <CustomTabList userRole={role}>
-          <TabTrigger name="home" href="/home" asChild>
-            <TabButton icon="home" label="Home" />
-          </TabTrigger>
-          {role === 'asisten' ? (
+        <CustomTabList isAslab={isAslab} isAsisten={isAsisten}>
+          {isAslab ? (
             <>
-              <TabTrigger name="kelas" href="/kelas" style={styles.hidden} />
-              <TabTrigger name="permissions" href="/permissions" style={styles.hidden} />
-              <TabTrigger name="maps" href="/maps" style={styles.hidden} />
+              <TabTrigger name="labs" href="/labs" asChild>
+                <TabButton icon="business" label="Lab" />
+              </TabTrigger>
+              <TabTrigger name="distribusi" href="/distribusi" asChild>
+                <TabButton icon="people" label="Penempatan" />
+              </TabTrigger>
+              <TabTrigger name="akun" href="/akun" asChild>
+                <TabButton icon="person" label="Akun" />
+              </TabTrigger>
             </>
           ) : (
             <>
-              <TabTrigger name="explore" href="/explore" style={styles.hidden} />
-              <TabTrigger name="presensi" href="/presensi" style={styles.hidden} />
-              <TabTrigger name="maps" href="/maps" style={styles.hidden} />
+              <TabTrigger name="home" href="/home" asChild>
+                <TabButton icon="home" label="Home" />
+              </TabTrigger>
+              {isAsisten ? (
+                <>
+                  <TabTrigger name="kelas" href="/kelas" style={styles.hidden} />
+                  <TabTrigger name="permissions" href="/permissions" style={styles.hidden} />
+                  <TabTrigger name="maps" href="/maps" style={styles.hidden} />
+                </>
+              ) : (
+                <>
+                  <TabTrigger name="explore" href="/explore" style={styles.hidden} />
+                  <TabTrigger name="presensi" href="/presensi" style={styles.hidden} />
+                  <TabTrigger name="maps" href="/maps" style={styles.hidden} />
+                </>
+              )}
+              <TabTrigger name="profil" href="/profil" asChild>
+                <TabButton icon="person" label="Akun" />
+              </TabTrigger>
             </>
           )}
-          <TabTrigger name="profil" href="/profil" asChild>
-            <TabButton icon="person" label="Akun" />
-          </TabTrigger>
         </CustomTabList>
       </TabList>
     </Tabs>
@@ -84,13 +107,22 @@ export function TabButton({
 }
 
 export function CustomTabList({
-  userRole,
+  isAslab,
+  isAsisten,
   ...props
-}: TabListProps & { userRole: Role }) {
+}: TabListProps & { isAslab?: boolean; isAsisten?: boolean }) {
   const insets = useSafeAreaInsets();
   const compact = useWindowDimensions().width < 600;
   const pathname = usePathname();
-  const showTabs = pathname === '/home' || pathname === '/profil';
+  const showTabs =
+    pathname === '/home' ||
+    pathname === '/profil' ||
+    pathname === '/labs' ||
+    pathname === '/distribusi' ||
+    pathname === '/akun';
+
+  const roleText = isAslab ? 'Aslab' : isAsisten ? 'Asisten' : 'Praktikan';
+
   return (
     <View {...props} style={[styles.wrap, !showTabs && styles.hidden]}>
       <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
@@ -105,7 +137,7 @@ export function CustomTabList({
           <View style={styles.roleBadge}>
             <View style={styles.roleDot} />
             <ThemedText type="smallBold" style={styles.roleBadgeText}>
-              {userRole === 'asisten' ? 'Asisten' : 'Praktikan'}
+              {roleText}
             </ThemedText>
           </View>
         ) : null}

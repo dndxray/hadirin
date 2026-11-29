@@ -36,6 +36,7 @@ function RootNavigator() {
           <Stack.Screen name="daftar" />
         </Stack.Protected>
         <Stack.Protected guard={!!profile || loading}>
+          <Stack.Screen name="(aslab)" />
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="(asisten)" />
           <Stack.Screen name="detail-sesi" />

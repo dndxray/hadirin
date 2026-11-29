@@ -66,6 +66,18 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isAssistantRole(role: Role): boolean {
+  return role === 'asprak' || role === 'asisten';
+}
+
+function hasMatchingRole(roles: Role[], target: Role): boolean {
+  if (roles.includes(target)) return true;
+  if (isAssistantRole(target)) {
+    return roles.includes('asprak') || roles.includes('asisten');
+  }
+  return false;
+}
+
 function readApproval(value: unknown): 'pending' | 'approved' | undefined {
   return value === 'pending' || value === 'approved' ? value : undefined;
 }
@@ -93,8 +105,13 @@ async function fetchProfile(uid: string): Promise<Profile | null> {
 
 async function withActiveRole(profile: Profile): Promise<Profile> {
   const stored = await AsyncStorage.getItem(ACTIVE_ROLE_KEY);
-  if (stored === 'praktikan' || stored === 'asisten') {
-    if (profile.roles.includes(stored)) return { ...profile, role: stored };
+  if (
+    stored === 'praktikan' ||
+    stored === 'asisten' ||
+    stored === 'asprak' ||
+    stored === 'aslab'
+  ) {
+    if (hasMatchingRole(profile.roles, stored)) return { ...profile, role: stored };
   }
   return profile;
 }
@@ -103,7 +120,6 @@ async function syncProfileEmail(user: User, profile: Profile): Promise<Profile> 
   const { email, uid } = user;
   if (!email || profile.email === email) return profile;
 
-  // Email di Auth bisa berubah setelah pengguna mengeklik tautan verifikasi.
   await updateDoc(doc(db, 'users', uid), { email }).catch(() => {});
   return { ...profile, email };
 }
@@ -118,6 +134,10 @@ async function addRoleToAccount(
   role: Role,
   nim?: string,
 ): Promise<Profile> {
+  if (role === 'aslab') {
+    throw new Error('Peran Aslab tidak dapat didaftarkan secara mandiri.');
+  }
+
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   const base = await fetchProfile(cred.user.uid);
 
@@ -126,10 +146,10 @@ async function addRoleToAccount(
     throw new Error('Profil akun tidak ditemukan.');
   }
 
-  if (base.roles.includes(role)) {
+  if (hasMatchingRole(base.roles, role)) {
     await signOut(auth);
     throw new Error(
-      role === 'asisten'
+      isAssistantRole(role)
         ? 'Akun ini sudah terdaftar sebagai asisten.'
         : 'Akun ini sudah terdaftar sebagai praktikan.',
     );
@@ -146,7 +166,7 @@ async function addRoleToAccount(
   const roles = [...base.roles, role];
   const patch: Record<string, unknown> = {
     roles,
-    approvalStatus: role === 'asisten' ? 'pending' : 'approved',
+    approvalStatus: isAssistantRole(role) ? 'pending' : 'approved',
   };
   if (role === 'praktikan' && !base.nim && nim) patch.nim = normalizeNim(nim);
 
@@ -211,7 +231,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let disposed = false;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      // Login publishes the session only after validating the selected role.
       if (authAction.current === 'login' || user?.uid !== auth.currentUser?.uid) return;
 
       const revision = ++sessionRevision.current;
@@ -247,6 +266,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   const register = useCallback(
     async (name: string, email: string, password: string, role: Role, nim?: string) => {
+      if (role === 'aslab') {
+        throw new Error('Peran Aslab tidak dapat didaftarkan secara mandiri.');
+      }
+
       if (role === 'praktikan') {
         const invalid = validateNim(nim ?? '');
         if (invalid) throw new Error(invalid);
@@ -273,7 +296,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
           role,
           roles: [role],
           ...(role === 'praktikan' ? { nim: normalizeNim(nim!) } : {}),
-          approvalStatus: role === 'asisten' ? 'pending' : 'approved',
+          approvalStatus: isAssistantRole(role) ? 'pending' : 'approved',
         };
 
         try {
@@ -311,12 +334,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
       if (!base) throw new Error('Profil akun tidak ditemukan.');
 
-      if (!base.roles.includes(role)) {
-        throw new Error(
-          role === 'asisten'
-            ? 'Akun ini belum terdaftar sebagai asisten. Tambahkan peran asisten lewat halaman Daftar.'
-            : 'Akun ini belum terdaftar sebagai praktikan. Tambahkan peran praktikan lewat halaman Daftar.',
-        );
+      if (!hasMatchingRole(base.roles, role)) {
+        if (role === 'aslab') {
+          throw new Error('Akun ini belum terdaftar sebagai Aslab. Hubungi pengelola untuk penetapan peran.');
+        }
+        if (isAssistantRole(role)) {
+          throw new Error('Akun ini belum terdaftar sebagai asisten. Tambahkan peran asisten lewat halaman Daftar.');
+        }
+        throw new Error('Akun ini belum terdaftar sebagai praktikan. Tambahkan peran praktikan lewat halaman Daftar.');
       }
 
       const next: Profile = { ...(await syncProfileEmail(user, base)), role };
@@ -364,7 +389,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const user = auth.currentUser;
     if (!user?.email) throw new Error('Sesi login berakhir. Masuk kembali.');
 
-    // Firebase mewajibkan login ulang untuk mengubah email/password
     const credential = EmailAuthProvider.credential(user.email, input.currentPassword);
     await reauthenticateWithCredential(user, credential);
 
