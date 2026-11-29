@@ -304,16 +304,16 @@ export default function PermissionsScreen() {
   const [month, setMonth] = useState<number | null>(null);
   const [monthOpen, setMonthOpen] = useState(false);
   const [showFilter, setShowFilter] = useState(false);
-  // Posisi tepi bawah baris pencarian, dipakai untuk menaruh panel filter
-  // melayang tepat di bawahnya.
   const [searchBottom, setSearchBottom] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [decisionTarget, setDecisionTarget] = useState<PermissionRequestItem | null>(null);
   const [decisionType, setDecisionType] = useState<'approved' | 'rejected'>('approved');
 
+  const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
+
   useEffect(() => {
-    if (profile?.role !== 'asisten') return;
+    if (!isAsisten) return;
 
     const unsubscribe = subscribePermissionRequests(
       (requests) => {
@@ -335,7 +335,7 @@ export default function PermissionsScreen() {
       },
     );
     return () => unsubscribe();
-  }, [profile?.role]);
+  }, [isAsisten]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -359,7 +359,7 @@ export default function PermissionsScreen() {
     );
   }
   if (!profile) return <Redirect href="/login" />;
-  if (profile.role !== 'asisten') return <Redirect href="/home" />;
+  if (!isAsisten) return <Redirect href="/home" />;
 
   const handleDecisionConfirm = async (note: string) => {
     if (!decisionTarget) return;
@@ -504,11 +504,8 @@ export default function PermissionsScreen() {
         />
       )}
 
-      {/* Panel filter melayang di atas isi. Ditaruh di level layar (bukan di
-          dalam baris pencarian) supaya tetap bisa disentuh di Android. */}
       {showFilter ? (
         <>
-          {/* Area di bawah baris pencarian: mengetuknya menutup panel */}
           <Pressable
             accessibilityLabel="Tutup filter"
             onPress={closeFilter}
@@ -597,7 +594,6 @@ export default function PermissionsScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: authColors.background },
 
-  // Header (sama dengan Jadwal asisten)
   header: {
     backgroundColor: '#1B2A4E',
     borderBottomLeftRadius: 40,
@@ -681,7 +677,6 @@ const styles = StyleSheet.create({
     borderColor: authColors.white,
   },
 
-  // Panel filter melayang: tidak menggeser isi di bawahnya
   filterBackdrop: {
     position: 'absolute',
     left: 0,

@@ -57,9 +57,10 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [tick, setTick] = useState(0);
+  const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
 
   useEffect(() => {
-    if (profile?.role === 'asisten' || !profile?.uid) return;
+    if (isAsisten || !profile?.uid) return;
 
     // Rules hanya mengizinkan praktikan membaca sesi yang memuat uid-nya
     const q = query(
@@ -82,7 +83,7 @@ export default function HomeScreen() {
       }
     );
     return () => unsubscribe();
-  }, [profile?.role, profile?.uid]);
+  }, [isAsisten, profile?.uid]);
 
   // Hitung ulang tiap menit supaya sesi yang sudah lewat otomatis pindah ke Riwayat
   useEffect(() => {
@@ -132,7 +133,7 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, search, tick]);
 
-  if (profile?.role === 'asisten') {
+  if (isAsisten) {
     return (
       <View style={{ flex: 1 }}>
         <AsistenHome />

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -207,7 +207,7 @@ export default function DetailSesiScreen() {
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(Date.now);
 
-  const isAsisten = profile?.role === 'asisten';
+  const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
   const classId: string = session?.classId ?? '';
 
   const goBack = () => {
@@ -268,17 +268,112 @@ export default function DetailSesiScreen() {
     return () => unsubscribe();
   }, [isAsisten, sessionId]);
 
+  // Muat roster peserta dari labAssignments (Sprint 4) atau fallback ke classes.participants
   useEffect(() => {
-    if (!isAsisten || !classId) return;
+    if (!isAsisten || !session) return;
 
-    const unsubscribe = onSnapshot(
-      doc(db, 'classes', classId),
-      (snapshot) => setRoster((snapshot.data()?.participants ?? []) as { nim: string; name: string }[]),
-      () => setRoster([]),
-    );
+    let active = true;
+    let unsubLegacy: (() => void) | null = null;
+    let unsubAssignments: (() => void) | null = null;
 
-    return () => unsubscribe();
-  }, [isAsisten, classId]);
+    const sessionParticipantIds: string[] = Array.isArray(session.participantIds)
+      ? session.participantIds
+      : [];
+    const sessionLabId: string = session.labId ?? '';
+
+    const loadRoster = async () => {
+      try {
+        const usersSnap = await getDocs(collection(db, 'users'));
+        if (!active) return;
+
+        const userMap = new Map<string, { name: string; nim: string }>(
+          usersSnap.docs.map((d) => [
+            d.id,
+            {
+              name: String(d.data().name ?? 'Praktikan'),
+              nim: String(d.data().nim ?? '-'),
+            },
+          ]),
+        );
+
+        if (classId) {
+          unsubLegacy = onSnapshot(
+            doc(db, 'classes', classId),
+            (snapshot) => {
+              const legacy = (snapshot.data()?.participants ?? []) as { nim: string; name: string }[];
+              if (legacy.length > 0) setRoster(legacy);
+            },
+            () => {},
+          );
+
+          unsubAssignments = onSnapshot(
+            query(collection(db, 'labAssignments'), where('classId', '==', classId)),
+            (assignSnap) => {
+              const praktikans = assignSnap.docs
+                .map((d) => d.data())
+                .filter((d) => d.role === 'praktikan');
+
+              const labFiltered = sessionLabId
+                ? praktikans.filter((d) => d.labId === sessionLabId)
+                : praktikans;
+
+              const target =
+                labFiltered.length > 0
+                  ? labFiltered
+                  : sessionParticipantIds.length > 0
+                    ? praktikans.filter((d) => sessionParticipantIds.includes(String(d.uid ?? '')))
+                    : praktikans;
+
+              if (target.length > 0) {
+                const mapped = target
+                  .map((d) => {
+                    const uid = String(d.uid ?? '');
+                    const u = userMap.get(uid);
+                    return {
+                      nim: u?.nim || '-',
+                      name: u?.name || 'Praktikan',
+                    };
+                  })
+                  .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+                setRoster(mapped);
+              } else if (sessionParticipantIds.length > 0) {
+                const fallback = sessionParticipantIds
+                  .map((uid) => {
+                    const u = userMap.get(uid);
+                    return { nim: u?.nim || '-', name: u?.name || 'Praktikan' };
+                  })
+                  .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+                setRoster(fallback);
+              } else {
+                setRoster([]);
+              }
+            },
+            () => setRoster([]),
+          );
+        } else if (sessionParticipantIds.length > 0) {
+          const fallback = sessionParticipantIds
+            .map((uid) => {
+              const u = userMap.get(uid);
+              return { nim: u?.nim || '-', name: u?.name || 'Praktikan' };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+          setRoster(fallback);
+        } else {
+          setRoster([]);
+        }
+      } catch {
+        if (active) setRoster([]);
+      }
+    };
+
+    void loadRoster();
+
+    return () => {
+      active = false;
+      unsubLegacy?.();
+      unsubAssignments?.();
+    };
+  }, [isAsisten, classId, session?.id, session?.labId, session?.participantIds]);
 
   // Perbarui hitung mundur "x menit lagi" dan status buka/tutup
   useEffect(() => {
@@ -916,20 +1011,17 @@ const styles = StyleSheet.create({
   centerText: { marginTop: 12, color: '#64748B' },
   inner: { width: '100%', maxWidth: 560, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16 },
 
-  // Header
   header: { backgroundColor: '#1B2A4E', paddingBottom: 20, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 },
   headerRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, gap: 12, maxWidth: 560, alignSelf: 'center', width: '100%' },
   headerTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginBottom: 4 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   metaText: { color: '#B6C2DB', fontSize: 13, fontWeight: '500' },
 
-  // Chip status
   statusChipWrap: { alignItems: 'flex-start', marginBottom: 14 },
   statusChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 99, gap: 6 },
   statusDot: { width: 6, height: 6, borderRadius: 3 },
   statusText: { fontSize: 12, fontWeight: '700' },
 
-  // Kartu sesi
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 28,
@@ -977,7 +1069,6 @@ const styles = StyleSheet.create({
   actionBtnDanger: { flex: 1, flexDirection: 'row', backgroundColor: '#FEE2E2', borderRadius: 14, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', gap: 6 },
   actionBtnTextDanger: { color: '#B91C1C', fontWeight: '700', fontSize: 14 },
 
-  // Praktikan hadir (asisten)
   attendanceSection: { marginBottom: 20 },
   attendanceHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   sectionTitle: { color: '#0F172A', fontSize: 20, fontWeight: '800' },
@@ -1028,7 +1119,6 @@ const styles = StyleSheet.create({
   seeAllText: { color: '#1B2A4E', fontSize: 14, fontWeight: '700' },
   noteText: { color: '#64748B', fontSize: 12, textAlign: 'center', lineHeight: 18 },
 
-  // Bottom sheet konfirmasi
   sheetOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: '#FFFFFF',

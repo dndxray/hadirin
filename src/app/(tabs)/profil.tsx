@@ -85,8 +85,13 @@ export default function ProfilScreen() {
     );
   }
 
-  const isAsisten = currentUser.role === 'asisten';
-  const activeRoleLabel = isAsisten ? 'Asisten Praktikum' : 'Praktikan';
+  const isAslabAccount = profile?.role === 'aslab' || hasRole(profile, 'aslab');
+  const isAsisten = currentUser.role === 'asisten' || profile?.role === 'asprak';
+  const activeRoleLabel = isAslabAccount
+    ? 'Asisten Laboratorium'
+    : isAsisten
+      ? 'Asisten Praktikum'
+      : 'Praktikan';
   const isPraktikanAccount = hasRole(profile, 'praktikan');
   const rolesText = (profile?.roles?.length ? profile.roles : ['praktikan' as const])
     .map((item) => roleLabel(item))
@@ -240,13 +245,10 @@ export default function ProfilScreen() {
         onSave={async (patch) => {
           const { nim: newNim, email, newPassword, currentPassword, ...base } = patch;
           try {
-            // 1. Email/password dulu (butuh kata sandi saat ini, paling mungkin gagal)
             if (email || newPassword) {
               await updateAccount({ email, newPassword, currentPassword: currentPassword ?? '' });
             }
-            // 2. Nama + avatar
             await updateProfile(base);
-            // 3. NIM
             if (newNim) await saveNim(newNim);
           } catch (failure) {
             throw new Error(firebaseErrorMessage(failure));

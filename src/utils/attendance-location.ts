@@ -21,8 +21,22 @@ export function readLab(id: string, data: Record<string, unknown>): Lab {
     || data.radiusMeters < 1 || data.radiusMeters > MAX_LAB_RADIUS_METERS) {
     throw new Error('Data laboratorium belum lengkap atau tidak valid. Hubungi asisten.');
   }
-  return { id, name: data.name.trim(), latitude: data.latitude as number,
-    longitude: data.longitude as number, radiusMeters: data.radiusMeters };
+
+  // Tambahan validasi untuk Sprint 4
+  if (typeof data.courseId !== 'string' || !data.courseId) {
+    throw new Error('Data lab tidak memiliki courseId. Hubungi Aslab.');
+  }
+
+  return { 
+    id, 
+    courseId: data.courseId,
+    name: data.name.trim(), 
+    locationLabel: typeof data.locationLabel === 'string' ? data.locationLabel : '',
+    latitude: data.latitude as number,
+    longitude: data.longitude as number, 
+    radiusMeters: data.radiusMeters,
+    graceMinutes: typeof data.graceMinutes === 'number' ? data.graceMinutes : 0,
+  };
 }
 
 export function sessionRadius(session: { attendanceRadiusMeters?: number }, lab: Lab): number {

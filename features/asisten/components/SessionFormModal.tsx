@@ -11,11 +11,16 @@ import {
   Switch,
   Text,
   TextInput,
-  View
+  View,
 } from 'react-native';
 
+import { useAuth } from '../../../src/context/auth-context';
 import { useLabs } from '../../../src/hooks/use-labs';
-import { ClassData, subscribeClasses } from '../../../src/lib/classes';
+import {
+  ClassData,
+  subscribeAsprakClasses,
+  subscribeClasses,
+} from '../../../src/lib/classes';
 import {
   resolveParticipantUids,
   type ClassParticipant,
@@ -23,7 +28,6 @@ import {
 } from '../../../src/services/assistant-service';
 import { MAX_LAB_RADIUS_METERS } from '../../../src/utils/attendance-location';
 import { theme } from '../theme';
-
 
 interface SessionFormModalProps {
   visible: boolean;
@@ -41,7 +45,6 @@ const MONTH_NAMES = [
 const DAY_NAMES = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 const FULL_DAY_NAMES = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
-// Batas pengulangan mingguan (kira-kira satu semester)
 const MIN_REPEAT = 2;
 const MAX_REPEAT = 16;
 const DEFAULT_REPEAT = '4';
@@ -79,6 +82,7 @@ export function SessionFormModal({
   onClose,
   onSubmit,
 }: SessionFormModalProps) {
+  const { profile } = useAuth();
   const [classes, setClasses] = useState<ClassData[]>([]);
   const { labs, status: labsStatus } = useLabs();
 
@@ -86,8 +90,6 @@ export function SessionFormModal({
   const [courseCode, setCourseCode] = useState('');
   const [classId, setClassId] = useState('');
   const [className, setClassName] = useState('');
-  // Ruangan sekarang ditentukan di sini (dari laboratorium yang dipilih),
-  // bukan dari data kelas.
   const [room, setRoom] = useState('');
   const [labId, setLabId] = useState('');
   const [description, setDescription] = useState('');
@@ -96,14 +98,13 @@ export function SessionFormModal({
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [calendarMonth, setCalendarMonth] = useState<Date>(new Date());
   const [showCalendar, setShowCalendar] = useState(false);
-  
+
   const [startTime, setStartTime] = useState('13:00');
   const [endTime, setEndTime] = useState('15:00');
 
-  // Pengulangan mingguan (hanya mode create)
   const [repeatEnabled, setRepeatEnabled] = useState(false);
   const [repeatCount, setRepeatCount] = useState(DEFAULT_REPEAT);
-  
+
   const [activePicker, setActivePicker] = useState<'course' | 'class' | 'lab' | 'start' | 'end' | null>(null);
 
   const [mapping, setMapping] = useState<{
@@ -116,17 +117,26 @@ export function SessionFormModal({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const mappingRequest = useRef(0);
-  // Jumlah sesi yang sudah tersimpan di percobaan ini, supaya simpan ulang
-  // setelah gagal di tengah jalan tidak membuat sesi ganda.
   const savedCount = useRef(0);
 
   useEffect(() => {
-    const unsubClasses = subscribeClasses(
-      (items) => setClasses(items),
-      () => {}
+    if (!profile?.uid) {
+      const unsubClasses = subscribeClasses(
+        (items) => setClasses(items),
+        () => {}
+      );
+      return () => unsubClasses();
+    }
+
+    const unsubAsprak = subscribeAsprakClasses(
+      profile.uid,
+      ({ classes: items }) => setClasses(items),
+      () => {
+        subscribeClasses((items) => setClasses(items), () => {});
+      }
     );
-    return () => unsubClasses();
-  }, []);
+    return () => unsubAsprak();
+  }, [profile?.uid]);
 
   const resetFormFromInitial = () => {
     setCourseName(initialData?.courseName || '');
@@ -170,12 +180,15 @@ export function SessionFormModal({
     }
   };
 
-  const uniqueCourses = Array.from(new Set(classes.map(c => c.course)))
+  const uniqueCourses = Array.from(new Set(classes.map((c) => c.courseName || c.course)))
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
 
   const filteredClasses = classes
-    .filter((cls) => !courseName || !cls.course || cls.course.toLowerCase() === courseName.toLowerCase())
+    .filter((cls) => {
+      const name = cls.courseName || cls.course;
+      return !courseName || !name || name.toLowerCase() === courseName.toLowerCase();
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const selectedLab = labs.find((lab) => lab.id === labId);
@@ -183,9 +196,48 @@ export function SessionFormModal({
   const parsedRepeat = parseInt(repeatCount, 10) || 0;
   const repeatValid = parsedRepeat >= MIN_REPEAT && parsedRepeat <= MAX_REPEAT;
 
+  const applyClassParticipants = async (c: ClassData, targetLabId: string) => {
+    const requestId = ++mappingRequest.current;
+
+    const hasLabTag = c.participants.some((p) => Boolean(p.labId));
+    const scoped =
+      targetLabId && hasLabTag
+        ? c.participants.filter((p) => p.labId === targetLabId)
+        : c.participants;
+
+    if (scoped.length === 0) {
+      setParticipantIds([]);
+      setMapping({ mapped: 0, total: 0, unmatched: [] });
+      return;
+    }
+
+    const directUids = scoped
+      .map((p) => p.uid)
+      .filter((u): u is string => typeof u === 'string' && u.length > 0);
+
+    if (directUids.length === scoped.length) {
+      setParticipantIds(directUids);
+      setMapping({ mapped: directUids.length, total: scoped.length, unmatched: [] });
+      return;
+    }
+
+    const result = await resolveParticipantUids(scoped);
+    if (mappingRequest.current !== requestId) return;
+
+    setParticipantIds(result.uids);
+    setMapping({
+      mapped: result.uids.length,
+      total: scoped.length,
+      unmatched: result.unmatched,
+    });
+  };
+
   const handleSelectCourse = (course: string) => {
     setCourseName(course);
-    const available = classes.filter((c) => c.course === course);
+    const available = classes.filter((c) => (c.courseName || c.course) === course);
+    const firstCourseId = available[0]?.courseId ?? '';
+    setCourseCode(firstCourseId ? firstCourseId.toUpperCase() : '');
+
     if (available.length > 0) {
       setClassName('');
       setClassId('');
@@ -195,25 +247,23 @@ export function SessionFormModal({
   };
 
   const handleSelectClass = async (c: ClassData) => {
-    const requestId = ++mappingRequest.current;
     setClassName(c.name);
     setClassId(c.id);
-
-    if (c.participants.length === 0) {
-      setParticipantIds([]);
-      setMapping({ mapped: 0, total: 0, unmatched: [] });
-      return;
+    if (c.courseId) {
+      setCourseCode(c.courseId.toUpperCase());
     }
 
-    const result = await resolveParticipantUids(c.participants);
-    if (mappingRequest.current !== requestId) return;
+    let effectiveLabId = labId;
+    if (!effectiveLabId && c.assignedLabIds?.length === 1) {
+      const assignedLab = labs.find((l) => l.id === c.assignedLabIds[0]);
+      if (assignedLab) {
+        effectiveLabId = assignedLab.id;
+        setLabId(assignedLab.id);
+        setRoom(assignedLab.name);
+      }
+    }
 
-    setParticipantIds(result.uids);
-    setMapping({
-      mapped: result.uids.length,
-      total: c.participants.length,
-      unmatched: result.unmatched,
-    });
+    await applyClassParticipants(c, effectiveLabId);
   };
 
   const renderCalendarGrid = () => {
@@ -284,12 +334,12 @@ export function SessionFormModal({
     if (!Number.isFinite(radiusValue) || radiusValue < 1 || radiusValue > MAX_LAB_RADIUS_METERS) {
       return setError(`Radius laboratorium harus antara 1 dan ${MAX_LAB_RADIUS_METERS} meter.`);
     }
-    
+
     const today = getGMT7Date();
     today.setHours(0, 0, 0, 0);
     const selDate = new Date(selectedDate);
     selDate.setHours(0, 0, 0, 0);
-    
+
     if (selDate < today) return setError('Tidak bisa memilih tanggal di masa lalu.');
     if (endTime <= startTime) return setError('Jam selesai harus lebih lambat dari jam mulai.');
 
@@ -305,7 +355,6 @@ export function SessionFormModal({
     const timeRangeFormatted = `${startTime}–${endTime} WIB`;
 
     try {
-      // Lanjut dari sesi yang belum tersimpan (kalau percobaan sebelumnya gagal di tengah)
       for (let i = savedCount.current; i < total; i++) {
         setProgress({ done: i, total });
         const sessionDate = i === 0 ? selectedDate : addDays(selectedDate, i * 7);
@@ -349,9 +398,10 @@ export function SessionFormModal({
   };
 
   const nowGMT7 = getGMT7Date();
-  const isToday = selectedDate.getDate() === nowGMT7.getDate() && 
-                  selectedDate.getMonth() === nowGMT7.getMonth() && 
-                  selectedDate.getFullYear() === nowGMT7.getFullYear();
+  const isToday =
+    selectedDate.getDate() === nowGMT7.getDate() &&
+    selectedDate.getMonth() === nowGMT7.getMonth() &&
+    selectedDate.getFullYear() === nowGMT7.getFullYear();
 
   const currentTimeStr = `${nowGMT7.getHours().toString().padStart(2, '0')}:${nowGMT7.getMinutes().toString().padStart(2, '0')}`;
 
@@ -372,34 +422,39 @@ export function SessionFormModal({
 
     if (activePicker === 'course') {
       title = 'Pilih Mata Kuliah';
-      options = uniqueCourses.map(c => ({
+      options = uniqueCourses.map((c) => ({
         label: c,
         value: c,
-        onPress: () => handleSelectCourse(c)
+        onPress: () => handleSelectCourse(c),
       }));
     } else if (activePicker === 'class') {
       title = 'Pilih Kelas';
-      options = filteredClasses.map(c => ({
+      options = filteredClasses.map((c) => ({
         label: c.name,
         value: c.name,
-        onPress: () => void handleSelectClass(c)
+        onPress: () => void handleSelectClass(c),
       }));
     } else if (activePicker === 'lab') {
       title = 'Pilih Laboratorium';
-      emptyPickerMessage = labsStatus === 'loading'
-        ? 'Memuat daftar laboratorium...'
-        : 'Daftar laboratorium belum tersedia. Periksa koneksi atau tambahkan lab.';
-      options = labs.map(l => ({
+      emptyPickerMessage =
+        labsStatus === 'loading'
+          ? 'Memuat daftar laboratorium...'
+          : 'Daftar laboratorium belum tersedia. Periksa koneksi atau tambahkan lab.';
+      options = labs.map((l) => ({
         label: l.name,
         value: l.id,
         onPress: () => {
           setLabId(l.id);
           setRoom(l.name);
-        }
+          const currentClass = classes.find((c) => c.id === classId);
+          if (currentClass) {
+            void applyClassParticipants(currentClass, l.id);
+          }
+        },
       }));
     } else if (activePicker === 'start') {
       title = 'Jam Mulai';
-      options = availableStartTimes.map(t => ({
+      options = availableStartTimes.map((t) => ({
         label: t,
         value: t,
         onPress: () => {
@@ -408,14 +463,14 @@ export function SessionFormModal({
             const nextIndex = TIME_OPTIONS.indexOf(t) + 1;
             if (nextIndex < TIME_OPTIONS.length) setEndTime(TIME_OPTIONS[nextIndex]);
           }
-        }
+        },
       }));
     } else if (activePicker === 'end') {
       title = 'Jam Selesai';
-      options = availableEndTimes.map(t => ({
+      options = availableEndTimes.map((t) => ({
         label: t,
         value: t,
-        onPress: () => setEndTime(t)
+        onPress: () => setEndTime(t),
       }));
     }
 
@@ -426,7 +481,9 @@ export function SessionFormModal({
             <Text style={styles.modalTitle}>{title}</Text>
             <ScrollView style={{ maxHeight: 300 }}>
               {options.length === 0 ? (
-                <Text style={{ textAlign: 'center', color: '#64748B', marginTop: 20 }}>{emptyPickerMessage}</Text>
+                <Text style={{ textAlign: 'center', color: '#64748B', marginTop: 20 }}>
+                  {emptyPickerMessage}
+                </Text>
               ) : (
                 options.map((opt, idx) => (
                   <Pressable
@@ -481,8 +538,11 @@ export function SessionFormModal({
             {mode === 'create' ? 'Tambah Sesi Praktikum' : 'Ubah Sesi Praktikum'}
           </Text>
 
-          <ScrollView style={styles.formScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            
+          <ScrollView
+            style={styles.formScroll}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>Mata Kuliah</Text>
               <Pressable style={styles.dropdownInput} onPress={() => setActivePicker('course')}>
@@ -495,8 +555,8 @@ export function SessionFormModal({
 
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>Kelas</Text>
-              <Pressable 
-                style={[styles.dropdownInput, !courseName && { opacity: 0.5 }]} 
+              <Pressable
+                style={[styles.dropdownInput, !courseName && { opacity: 0.5 }]}
                 onPress={() => courseName && setActivePicker('class')}
                 disabled={!courseName}
               >
@@ -507,7 +567,9 @@ export function SessionFormModal({
               </Pressable>
               {mapping && (
                 <Text style={styles.mappingText}>
-                  {mapping.total === 0 ? 'Kelas ini belum memiliki peserta.' : `${mapping.mapped} dari ${mapping.total} peserta terpetakan.`}
+                  {mapping.total === 0
+                    ? 'Kelas / lab ini belum memiliki peserta.'
+                    : `${mapping.mapped} dari ${mapping.total} peserta terpetakan.`}
                 </Text>
               )}
             </View>
@@ -527,7 +589,8 @@ export function SessionFormModal({
               <Text style={styles.label}>Laboratorium (Ruangan dan Lokasi Presensi)</Text>
               <Pressable style={styles.dropdownInput} onPress={() => setActivePicker('lab')}>
                 <Text style={[styles.dropdownInputText, !selectedLab && { color: '#94A3B8' }]}>
-                  {selectedLab?.name || (room ? `${room} (pilih lab untuk memperbarui)` : 'Pilih Laboratorium')}
+                  {selectedLab?.name ||
+                    (room ? `${room} (pilih lab untuk memperbarui)` : 'Pilih Laboratorium')}
                 </Text>
                 <Ionicons name="location-outline" size={18} color="#64748B" />
               </Pressable>
@@ -565,17 +628,35 @@ export function SessionFormModal({
               {showCalendar && (
                 <View style={styles.calendarContainer}>
                   <View style={styles.calendarHeader}>
-                    <Pressable style={styles.calendarNavButton} onPress={() => { const prev = new Date(calendarMonth); prev.setMonth(prev.getMonth() - 1); setCalendarMonth(prev); }}>
+                    <Pressable
+                      style={styles.calendarNavButton}
+                      onPress={() => {
+                        const prev = new Date(calendarMonth);
+                        prev.setMonth(prev.getMonth() - 1);
+                        setCalendarMonth(prev);
+                      }}
+                    >
                       <Ionicons name="chevron-back" size={20} color="#64748B" />
                     </Pressable>
-                    <Text style={styles.calendarMonthText}>{MONTH_NAMES[calendarMonth.getMonth()]} {calendarMonth.getFullYear()}</Text>
-                    <Pressable style={styles.calendarNavButton} onPress={() => { const next = new Date(calendarMonth); next.setMonth(next.getMonth() + 1); setCalendarMonth(next); }}>
+                    <Text style={styles.calendarMonthText}>
+                      {MONTH_NAMES[calendarMonth.getMonth()]} {calendarMonth.getFullYear()}
+                    </Text>
+                    <Pressable
+                      style={styles.calendarNavButton}
+                      onPress={() => {
+                        const next = new Date(calendarMonth);
+                        next.setMonth(next.getMonth() + 1);
+                        setCalendarMonth(next);
+                      }}
+                    >
                       <Ionicons name="chevron-forward" size={20} color="#64748B" />
                     </Pressable>
                   </View>
                   <View style={styles.dayNamesRow}>
                     {DAY_NAMES.map((name) => (
-                      <View key={name} style={styles.calendarCell}><Text style={styles.dayNameText}>{name}</Text></View>
+                      <View key={name} style={styles.calendarCell}>
+                        <Text style={styles.dayNameText}>{name}</Text>
+                      </View>
                     ))}
                   </View>
                   <View style={styles.calendarGrid}>{renderCalendarGrid()}</View>
@@ -653,22 +734,30 @@ export function SessionFormModal({
 
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>Deskripsi (Opsional)</Text>
-              <TextInput 
-                style={[styles.input, styles.multilineInput]} 
-                value={description} 
-                onChangeText={setDescription} 
-                multiline 
-                numberOfLines={2} 
-                editable={!busy} 
+              <TextInput
+                style={[styles.input, styles.multilineInput]}
+                value={description}
+                onChangeText={setDescription}
+                multiline
+                numberOfLines={2}
+                editable={!busy}
                 placeholder="Ketik deskripsi"
                 placeholderTextColor="#94A3B8"
               />
             </View>
 
-            {error && <View style={styles.errorBox}><Text style={styles.errorText}>{error}</Text></View>}
+            {error && (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            )}
 
             <View style={styles.buttonRow}>
-              <Pressable disabled={busy} style={[styles.button, styles.saveButton]} onPress={handleSave}>
+              <Pressable
+                disabled={busy}
+                style={[styles.button, styles.saveButton]}
+                onPress={handleSave}
+              >
                 {busy ? (
                   <View style={styles.savingRow}>
                     <ActivityIndicator color="#fff" size="small" />
@@ -678,7 +767,11 @@ export function SessionFormModal({
                   <Text style={styles.saveButtonText}>{saveLabel}</Text>
                 )}
               </Pressable>
-              <Pressable disabled={busy} style={[styles.button, styles.cancelButton]} onPress={onClose}>
+              <Pressable
+                disabled={busy}
+                style={[styles.button, styles.cancelButton]}
+                onPress={onClose}
+              >
                 <Text style={styles.cancelButtonText}>Batal</Text>
               </Pressable>
             </View>
@@ -694,25 +787,77 @@ export function SessionFormModal({
 const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFill },
-  sheet: { backgroundColor: theme.colors.card, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 24, paddingTop: 12, paddingBottom: 28, maxHeight: '90%' },
-  grabber: { width: 44, height: 5, backgroundColor: '#D1D5DB', borderRadius: 3, alignSelf: 'center', marginBottom: 16 },
+  sheet: {
+    backgroundColor: theme.colors.card,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 28,
+    maxHeight: '90%',
+  },
+  grabber: {
+    width: 44,
+    height: 5,
+    backgroundColor: '#D1D5DB',
+    borderRadius: 3,
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
   formTitle: { fontSize: 20, fontWeight: '800', color: '#1B2A4E', marginBottom: 20, textAlign: 'center' },
   formScroll: { marginBottom: 8 },
   fieldGroup: { marginBottom: 16 },
   label: { fontSize: 13, fontWeight: '700', color: '#1B2A4E', marginBottom: 8 },
   row: { flexDirection: 'row' },
-  input: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: '#1B2A4E' },
-  inputDisabled: { backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: '#64748B' },
-  dropdownInput: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 14, justifyContent: 'space-between' },
+  input: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: '#1B2A4E',
+  },
+  inputDisabled: {
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: '#64748B',
+  },
+  dropdownInput: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    justifyContent: 'space-between',
+  },
   dropdownInputText: { fontSize: 14, color: '#1B2A4E', fontWeight: '500', flexShrink: 1 },
   multilineInput: { minHeight: 70, textAlignVertical: 'top' },
   mappingText: { fontSize: 12, color: '#15803D', marginTop: 8, fontWeight: '600' },
   radiusRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  radiusInput: { flex: 1, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: '#1B2A4E' },
+  radiusInput: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: '#1B2A4E',
+  },
   radiusUnit: { fontSize: 14, fontWeight: '700', color: '#64748B' },
   hintText: { fontSize: 12, color: '#64748B', marginTop: 8 },
 
-  // Pengulangan mingguan
   repeatHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   repeatTitle: { fontSize: 14, fontWeight: '800', color: '#1B2A4E' },
   repeatBody: {
@@ -724,11 +869,32 @@ const styles = StyleSheet.create({
   repeatSummary: { fontSize: 13, color: '#15803D', fontWeight: '700', marginTop: 10, lineHeight: 19 },
   repeatInvalid: { fontSize: 13, color: '#B91C1C', fontWeight: '600', marginTop: 10 },
 
-  calendarContainer: { marginTop: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 16, padding: 16, elevation: 2 },
-  calendarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, paddingHorizontal: 4 },
+  calendarContainer: {
+    marginTop: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    padding: 16,
+    elevation: 2,
+  },
+  calendarHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+    paddingHorizontal: 4,
+  },
   calendarNavButton: { padding: 6 },
   calendarMonthText: { fontSize: 15, fontWeight: '800', color: '#1B2A4E' },
-  dayNamesRow: { flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#F1F5F9', paddingBottom: 8, marginBottom: 8 },
+  dayNamesRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    paddingBottom: 8,
+    marginBottom: 8,
+  },
   dayNameText: { fontSize: 12, fontWeight: '700', color: '#64748B', textAlign: 'center' },
   calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   calendarCell: { width: '14.28%', height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
@@ -739,7 +905,14 @@ const styles = StyleSheet.create({
   calendarDayTextSelected: { color: '#FFFFFF', fontWeight: '800' },
   calendarDayTextToday: { color: '#1B2A4E', fontWeight: '800' },
   calendarDayTextDisabled: { color: '#64748B' },
-  errorBox: { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 12, padding: 12, marginBottom: 16 },
+  errorBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+  },
   errorText: { color: '#B91C1C', fontSize: 13, fontWeight: '600' },
   buttonRow: { flexDirection: 'row', gap: 12, marginTop: 8, paddingBottom: 16 },
   button: { flex: 1, paddingVertical: 16, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
@@ -748,8 +921,21 @@ const styles = StyleSheet.create({
   savingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   cancelButton: { backgroundColor: '#F1F5F9' },
   cancelButtonText: { color: '#64748B', fontSize: 15, fontWeight: '700' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 24 },
-  modalContent: { backgroundColor: '#FFFFFF', borderRadius: 24, width: '100%', maxWidth: 400, padding: 24, maxHeight: '80%' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    width: '100%',
+    maxWidth: 400,
+    padding: 24,
+    maxHeight: '80%',
+  },
   modalTitle: { fontSize: 18, fontWeight: '800', color: '#1B2A4E', marginBottom: 16, textAlign: 'center' },
   modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9', alignItems: 'center' },
   modalItemText: { fontSize: 16, color: '#1B2A4E', fontWeight: '600' },
