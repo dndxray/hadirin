@@ -2,11 +2,12 @@ import type {
   AppUser,
   AttendanceRecord,
   PracticeSession,
-  Role,
 } from '@/types/attendance';
 
+type DummyRole = 'praktikan' | 'asisten';
+
 // Identitas default per peran
-export const DUMMY_USERS: Record<Role, AppUser> = {
+export const DUMMY_USERS: Record<DummyRole, AppUser> = {
   praktikan: {
     id: 'P001',
     name: 'Caesar',
@@ -62,7 +63,7 @@ export const allAssistants: AppUser[] = [
 ];
 
 // Daftar identitas yang bisa dipilih di layar Pilih Identitas
-export const usersByRole: Record<Role, AppUser[]> = {
+export const usersByRole: Record<DummyRole, AppUser[]> = {
   praktikan: allPractitioners,
   asisten: allAssistants,
 };

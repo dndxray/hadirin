@@ -27,7 +27,6 @@ import {
   subscribeSessionAttendances,
   updateSession,
 } from '@/services/assistant-service';
-import { syncClassSessions } from '@/services/class-sync';
 import { notifyUsers } from '@/services/notification-service';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 import { initials } from '@/utils/home-format';
@@ -997,7 +996,6 @@ export default function DetailSesiScreen() {
               sessionId: session.id,
             }).catch(() => {});
           }
-          if (data.classId) await syncClassSessions(data.classId);
           setShowEditModal(false);
         }}
       />

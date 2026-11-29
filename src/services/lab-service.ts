@@ -29,7 +29,16 @@ function toLab(id: string, raw: DocumentData): Lab | null {
     // Dokumen yang isinya tidak lengkap dilewati agar tidak merusak peta.
     return null;
   }
-  return { id, name, latitude, longitude, radiusMeters };
+  return {
+    id,
+    name,
+    latitude,
+    longitude,
+    radiusMeters,
+    courseId: typeof raw.courseId === 'string' ? raw.courseId : '',
+    graceMinutes: typeof raw.graceMinutes === 'number' ? raw.graceMinutes : 0,
+    ...(typeof raw.locationLabel === 'string' ? { locationLabel: raw.locationLabel } : {}),
+  };
 }
 
 // Mendengarkan perubahan daftar lab secara langsung (SRS-23, SRS-22).

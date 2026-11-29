@@ -5,32 +5,34 @@ import { db } from '@/lib/firebase';
 import type { EnrichedLabAssignment, PlacementRole } from '@/types/lab-assignment';
 
 type UserMeta = { name: string; email: string; nim?: string };
+type AssignmentResult = {
+  courseId: string;
+  revision: number;
+  assignments: EnrichedLabAssignment[];
+  error: string | null;
+};
 
 export function useLabAssignments(courseId: string) {
-  const [assignments, setAssignments] = useState<EnrichedLabAssignment[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<AssignmentResult | null>(null);
   const [nonce, setNonce] = useState(0);
 
   const retry = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
-    if (!courseId) {
-      setAssignments([]);
-      setLoading(false);
-      return;
-    }
+    if (!courseId) return;
 
-    setLoading(true);
-    setError(null);
+    let usersMap: Map<string, UserMeta> | null = null;
+    let rawDocs: { id: string; data: Record<string, unknown> }[] | null = null;
 
-    let usersMap = new Map<string, UserMeta>();
-    let rawDocs: { id: string; data: Record<string, unknown> }[] = [];
-
+    const reportError = (error: Error) => {
+      setResult({ courseId, revision: nonce, assignments: [], error: error.message });
+    };
     const rebuild = () => {
+      const users = usersMap;
+      if (!users || !rawDocs) return;
       const merged: EnrichedLabAssignment[] = rawDocs.map(({ id, data }) => {
         const uid = String(data.uid ?? '');
-        const meta = usersMap.get(uid);
+        const meta = users.get(uid);
         return {
           id,
           uid,
@@ -46,8 +48,7 @@ export function useLabAssignments(courseId: string) {
       });
 
       merged.sort((a, b) => a.userName.localeCompare(b.userName));
-      setAssignments(merged);
-      setLoading(false);
+      setResult({ courseId, revision: nonce, assignments: merged, error: null });
     };
 
     const unsubUsers = onSnapshot(
@@ -65,10 +66,7 @@ export function useLabAssignments(courseId: string) {
         usersMap = nextMap;
         rebuild();
       },
-      (err) => {
-        setError(err.message);
-        setLoading(false);
-      },
+      reportError,
     );
 
     const q = query(collection(db, 'labAssignments'), where('courseId', '==', courseId));
@@ -78,10 +76,7 @@ export function useLabAssignments(courseId: string) {
         rawDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() }));
         rebuild();
       },
-      (err) => {
-        setError(err.message);
-        setLoading(false);
-      },
+      reportError,
     );
 
     return () => {
@@ -90,5 +85,11 @@ export function useLabAssignments(courseId: string) {
     };
   }, [courseId, nonce]);
 
-  return { assignments, loading, error, retry };
+  const current = result?.courseId === courseId && result.revision === nonce ? result : null;
+  return {
+    assignments: current?.assignments ?? [],
+    loading: Boolean(courseId) && !current,
+    error: current?.error ?? null,
+    retry,
+  };
 }

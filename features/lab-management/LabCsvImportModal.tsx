@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AuthButton, AuthError, authColors } from '@/components/auth-ui';
@@ -37,15 +37,18 @@ export function LabCsvImportModal({ visible, onClose }: Props) {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!visible) return;
-    setCourseId('');
-    setCourseError(undefined);
-    setFileName(null);
-    setRows([]);
-    setGlobalError(null);
-    setSaving(false);
-  }, [visible]);
+  const [previousVisible, setPreviousVisible] = useState(visible);
+  if (previousVisible !== visible) {
+    setPreviousVisible(visible);
+    if (visible) {
+      setCourseId('');
+      setCourseError(undefined);
+      setFileName(null);
+      setRows([]);
+      setGlobalError(null);
+      setSaving(false);
+    }
+  }
 
   function revalidateRows(targetCourseId: string, currentRows: PreviewRow[]): PreviewRow[] {
     return currentRows.map((item) => {
@@ -198,7 +201,7 @@ export function LabCsvImportModal({ visible, onClose }: Props) {
   const readyCount = rows.filter((r) => r.included && r.isValid && r.saveStatus !== 'saved').length;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => !saving && onClose()}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving) onClose(); }}>
       <View style={styles.overlay}>
         <Pressable style={styles.backdrop} onPress={() => !saving && onClose()} />
         <View style={styles.sheet}>

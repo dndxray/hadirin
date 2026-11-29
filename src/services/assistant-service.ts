@@ -18,7 +18,7 @@ import {
 import { auth, db } from '@/lib/firebase';
 import { normalizeNim } from '@/utils/nim';
 import { hasRole } from '@/utils/roles';
-import { getSessionStatus, normalizeSessionStatus } from '@/utils/session-status';
+import { getSessionSchedule, getSessionStatus, normalizeSessionStatus } from '@/utils/session-status';
 import type {
   Attendance,
   PermissionRequestItem,
@@ -48,6 +48,18 @@ export type SessionInput = {
 // In-memory cache for user profile resolution (UID -> { name, nim })
 const userProfileCache = new Map<string, { name: string; nim: string }>();
 const aiInFlight = new Set<string>();
+
+// Jadwal sesi disimpan sebagai Timestamp supaya Firestore Rules bisa
+// membandingkannya dengan waktu server (presensi di luar jam ditolak server).
+function scheduleFields(data: Record<string, any>) {
+  const schedule = getSessionSchedule(data);
+  return schedule
+    ? {
+        opensAt: Timestamp.fromDate(schedule.start),
+        closesAt: Timestamp.fromDate(schedule.end),
+      }
+    : {};
+}
 
 const QR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const QR_TOKEN_ALPHABET =
@@ -130,6 +142,63 @@ export async function resolvePractitionerProfile(
   return defaultProfile;
 }
 
+export type ClassParticipant = { nim: string; name: string };
+
+export type ParticipantMapping = {
+  uids: string[];
+  unmatched: ClassParticipant[];
+};
+
+// Classes store {nim, name}; sessions require Firebase UIDs. Match by explicit
+// NIM only. Name/email fallbacks can enroll the wrong account, and duplicate
+// NIMs must be resolved by the operator rather than choosing the first account.
+export async function resolveParticipantUids(
+  participants: ClassParticipant[]
+): Promise<ParticipantMapping> {
+  if (participants.length === 0) {
+    return { uids: [], unmatched: [] };
+  }
+
+  if (!db) {
+    return { uids: [], unmatched: participants };
+  }
+
+  try {
+    const snapshot = await getDocs(collection(db, 'users'));
+    const directory = snapshot.docs.map((document) => {
+      const data = document.data();
+      return {
+        uid: document.id,
+        name: String(data.name ?? '').trim(),
+        nim: String(data.nim ?? '').trim(),
+        email: String(data.email ?? '').trim(),
+        role: data.role,
+        roles: data.roles,
+      };
+    });
+
+    const uids = new Set<string>();
+    const unmatched: ClassParticipant[] = [];
+
+    for (const participant of participants) {
+      const nim = normalizeNim(participant.nim);
+      const matches = directory.filter(
+        (user) => hasRole(user, 'praktikan') && !!user.nim && normalizeNim(user.nim) === nim,
+      );
+
+      if (matches.length === 1) {
+        uids.add(matches[0].uid);
+      } else {
+        unmatched.push(participant);
+      }
+    }
+
+    return { uids: Array.from(uids), unmatched };
+  } catch {
+    return { uids: [], unmatched: participants };
+  }
+}
+
 export async function createSession(
   input: SessionInput,
   assistantName: string = 'Asisten'
@@ -173,6 +242,7 @@ export async function createSession(
       dateTimestamp: dateTimestamp,
       startTime: input.startTime?.trim() || '',
       endTime: input.endTime?.trim() || '',
+      ...scheduleFields({ ...input, dateTimestamp }),
       qrToken: generateQrToken(),
       ...(input.labId ? { labId: input.labId, radiusM: input.radiusM ?? 50 } : {}),
       createdAt: serverTimestamp(),
@@ -239,6 +309,8 @@ export async function updateSession(
     updatePayload.dateTimestamp = dateTs;
   }
 
+  Object.assign(updatePayload, scheduleFields({ ...snap.data(), ...updatePayload }));
+
   try {
     await updateDoc(sessionRef, updatePayload);
   } catch (err: any) {
@@ -270,6 +342,16 @@ export async function setSessionStatus(
   if (!snap.exists()) throw new Error('Sesi praktikum tidak ditemukan di server.');
 
   const sessionData = snap.data();
+  if (newStatus === 'open') {
+    const schedule = getSessionSchedule(sessionData);
+    const now = new Date();
+    if (schedule && now < schedule.start) {
+      throw new Error('Sesi belum bisa dibuka sebelum jam mulai.');
+    }
+    if (schedule && now > schedule.end) {
+      throw new Error('Sesi sudah berakhir dan tidak bisa dibuka lagi.');
+    }
+  }
 
   // Kalau buka sesi, ambil snapshot peserta dari labAssignments
   if (newStatus === 'open' && sessionData.labId) {

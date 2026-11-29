@@ -5,7 +5,7 @@ import { PlacementScreen } from '../../../features/aslab/placement/PlacementScre
 
 export default function AslabDistribusiScreen() {
   return (
-    <View style={{ flex: 1, backgroundColor: authColors.bg }}>
+    <View style={{ flex: 1, backgroundColor: authColors.background }}>
       <PlacementScreen />
     </View>
   );

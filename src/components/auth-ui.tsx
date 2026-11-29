@@ -166,20 +166,24 @@ export function AuthError({ message }: { message: string | null }) {
 export function AuthButton({
   title,
   loading,
+  disabled = false,
   onPress,
 }: {
   title: string;
   loading: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
+  const unavailable = loading || disabled;
+
   return (
     <Pressable
-      style={[styles.button, loading && styles.buttonDisabled]}
+      style={[styles.button, unavailable && styles.buttonDisabled]}
       accessibilityRole="button"
       accessibilityLabel={title}
-      accessibilityState={{ disabled: loading, busy: loading }}
+      accessibilityState={{ disabled: unavailable, busy: loading }}
       onPress={onPress}
-      disabled={loading}
+      disabled={unavailable}
     >
       {loading ? (
         <ActivityIndicator color={authColors.white} />

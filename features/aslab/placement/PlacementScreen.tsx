@@ -43,9 +43,10 @@ import { PlacementPreview } from './PlacementPreview';
 export function PlacementScreen() {
   const insets = useSafeAreaInsets();
   const { labs } = useLabs();
-  const [courseId, setCourseId] = useState('web');
+  const [requestedCourseId, setCourseId] = useState('web');
+  const courseId = requestedCourseId || labs[0]?.courseId || '';
   const [role, setRole] = useState<PlacementRole>('praktikan');
-  const [selectedLabId, setSelectedLabId] = useState('');
+  const [requestedLabId, setSelectedLabId] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [classes, setClasses] = useState<CourseClassItem[]>([]);
 
@@ -66,17 +67,8 @@ export function PlacementScreen() {
     [labs, courseId],
   );
 
-  useEffect(() => {
-    if (!courseId && labs[0]?.courseId) {
-      setCourseId(labs[0].courseId);
-    }
-  }, [labs, courseId]);
-
-  useEffect(() => {
-    if (!courseLabs.some((l) => l.id === selectedLabId)) {
-      setSelectedLabId(courseLabs[0]?.id ?? '');
-    }
-  }, [courseLabs, selectedLabId]);
+  const selectedLabId =
+    courseLabs.find((lab) => lab.id === requestedLabId)?.id ?? courseLabs[0]?.id ?? '';
 
   useEffect(() => {
     let active = true;

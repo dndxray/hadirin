@@ -34,23 +34,34 @@ export function MovePlacementModal({
 
   const courseLabs = labs.filter((l) => l.courseId === assignment?.courseId);
 
-  useEffect(() => {
-    if (!visible || !assignment) return;
-    const alternativeLab =
-      courseLabs.find((l) => l.id !== assignment.labId)?.id ?? assignment.labId;
-    setToLabId(alternativeLab);
-    setToClassId(assignment.classId ?? '');
-    setReason('');
-    setError(null);
-
-    if (assignment.role === 'praktikan') {
-      fetchCourseClasses(assignment.courseId)
-        .then(setClasses)
-        .catch(() => setClasses([]));
-    } else {
+  const activeAssignmentId = visible ? assignment?.id ?? null : null;
+  const [previousAssignmentId, setPreviousAssignmentId] = useState<string | null>(null);
+  if (previousAssignmentId !== activeAssignmentId) {
+    setPreviousAssignmentId(activeAssignmentId);
+    if (visible && assignment) {
+      setToLabId(courseLabs.find((lab) => lab.id !== assignment.labId)?.id ?? assignment.labId);
+      setToClassId(assignment.classId ?? '');
+      setReason('');
       setClasses([]);
+      setError(null);
     }
-  }, [visible, assignment]);
+  }
+
+  const classCourseId = visible && assignment?.role === 'praktikan' ? assignment.courseId : '';
+  useEffect(() => {
+    if (!classCourseId) return;
+    let active = true;
+    fetchCourseClasses(classCourseId)
+      .then((list) => {
+        if (active) setClasses(list);
+      })
+      .catch(() => {
+        if (active) setClasses([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [classCourseId, activeAssignmentId]);
 
   if (!assignment) return null;
 

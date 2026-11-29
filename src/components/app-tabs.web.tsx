@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authColors } from '@/components/auth-ui';
 import { useAuth } from '@/context/auth-context';
-import { useRole, type Role } from '@/hooks/use-role';
+import { useRole } from '@/hooks/use-role';
 
 import { ThemedText } from './themed-text';
 

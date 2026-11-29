@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { loadTypescript } from './helpers/load-typescript.mjs';
 
 const api = loadTypescript('src/utils/attendance-location.ts');
-const lab = { id: 'lab-a', name: 'Lab A', latitude: -7.05, longitude: 110.44, radiusMeters: 100 };
+const lab = { id: 'lab-a', courseId: 'ppk', graceMinutes: 0, name: 'Lab A', latitude: -7.05, longitude: 110.44, radiusMeters: 100 };
 const now = 1_800_000_000_000;
 const position = { latitude: lab.latitude, longitude: lab.longitude, accuracy: 5, timestamp: now };
 const session = { id: 'sesi-a', status: 'open', qrToken: '0123456789abcdef' };
@@ -20,6 +20,7 @@ test('koordinat/radius invalid ditolak', () => {
     assert.throws(() => api.readLab('lab-a', { ...lab, latitude, longitude }));
   }
   for (const radiusMeters of [0, -1, 1001, NaN, Infinity, '100']) assert.throws(() => api.readLab('lab-a', { ...lab, radiusMeters }));
+  assert.throws(() => api.readLab('lab-a', { ...lab, courseId: undefined }), /courseId/);
   assert.equal(api.readLab('lab-a', lab).name, 'Lab A');
 });
 test('radius sesi mengoverride radius lab; nilai invalid gagal tertutup', () => {

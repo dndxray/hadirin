@@ -45,28 +45,26 @@ export function PlacementFormModal({
   const [role, setRole] = useState<PlacementRole>(defaultRole);
   const [courseId, setCourseId] = useState(defaultCourseId);
   const [classId, setClassId] = useState('');
-  const [labId, setLabId] = useState('');
+  const [requestedLabId, setLabId] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [classes, setClasses] = useState<CourseClassItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const filteredLabs = labs.filter((l) => l.courseId === courseId);
-
-  useEffect(() => {
-    if (!visible) return;
-    setRole(defaultRole);
-    setCourseId(defaultCourseId);
-    setIdentifier('');
-    setError(null);
-  }, [visible, defaultCourseId, defaultRole]);
-
-  useEffect(() => {
-    const firstLab = filteredLabs[0]?.id ?? '';
-    if (!filteredLabs.some((l) => l.id === labId)) {
-      setLabId(firstLab);
+  const defaults = visible ? defaultRole + '/' + defaultCourseId : null;
+  const [previousDefaults, setPreviousDefaults] = useState(defaults);
+  if (previousDefaults !== defaults) {
+    setPreviousDefaults(defaults);
+    if (visible) {
+      setRole(defaultRole);
+      setCourseId(defaultCourseId);
+      setIdentifier('');
+      setError(null);
     }
-  }, [courseId, labs]);
+  }
+
+  const filteredLabs = labs.filter((lab) => lab.courseId === courseId);
+  const labId = filteredLabs.find((lab) => lab.id === requestedLabId)?.id ?? filteredLabs[0]?.id ?? '';
 
   useEffect(() => {
     let active = true;
