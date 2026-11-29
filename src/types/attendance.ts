@@ -1,4 +1,5 @@
 export type SessionStatus = 'open' | 'upcoming' | 'closed';
+export type Role = 'praktikan' | 'asprak' | 'aslab' | 'asisten';
 
 export type PracticeSession = {
   id: string;
@@ -25,7 +26,6 @@ export type AttendanceRecord = {
 };
 
 export type CheckInResult = 'success' | 'already-recorded' | 'session-unavailable';
-export type Role = 'asisten' | 'praktikan';
 
 export type AppUser = Practitioner & {
   role: Role;

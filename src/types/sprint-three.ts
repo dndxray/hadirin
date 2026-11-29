@@ -1,10 +1,6 @@
-export type Lab = {
-  id: string;
-  name: string;
-  latitude: number;
-  longitude: number;
-  radiusMeters: number;
-};
+import type { Lab } from './lab';
+
+export type { Lab }; // Re-export biar file lama yang import dari sini tetep jalan
 
 export type DevicePosition = {
   latitude: number;
