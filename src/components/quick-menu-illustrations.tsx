@@ -8,6 +8,7 @@ export type QuickKind =
   | 'maps'
   | 'kelas'
   | 'izin'
+  | 'tagihan'
   | 'akun';
 
 const SIZE = 60;
@@ -27,6 +28,7 @@ export function QuickIllustration({ kind }: { kind: QuickKind }) {
       {kind === 'maps' ? <MapsArt /> : null}
       {kind === 'kelas' ? <KelasArt /> : null}
       {kind === 'izin' ? <IzinArt /> : null}
+      {kind === 'tagihan' ? <TagihanArt /> : null}
       {kind === 'akun' ? <AkunArt /> : null}
     </View>
   );
@@ -141,6 +143,19 @@ function AkunArt() {
       </View>
       <View style={akun.badge}>
         <Ionicons name="settings" size={12} color="#FFFFFF" />
+      </View>
+    </>
+  );
+}
+
+function TagihanArt() {
+  return (
+    <>
+      <View style={akun.avatar}>
+        <Ionicons name="receipt" size={24} color="#3B82F6" />
+      </View>
+      <View style={[akun.badge, { backgroundColor: '#F59E0B' }]}>
+        <Ionicons name="card" size={11} color="#FFFFFF" />
       </View>
     </>
   );

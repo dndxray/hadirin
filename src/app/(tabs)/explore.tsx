@@ -199,8 +199,24 @@ export default function AttendanceHistoryScreen() {
                               </Text>
                               <Text style={styles.cardDate}>{session.className}</Text>
                             </View>
-                            <View style={styles.badge}>
-                              <Text style={styles.badgeText}>Hadir</Text>
+                            <View
+                              style={[
+                                styles.badge,
+                                record.timeliness === 'late' && { backgroundColor: '#FEF3C7' },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.badgeText,
+                                  record.timeliness === 'late' && { color: '#B45309' },
+                                ]}
+                              >
+                                {record.timeliness === 'late'
+                                  ? 'Terlambat'
+                                  : record.timeliness === 'on_time'
+                                  ? 'Tepat Waktu'
+                                  : 'Hadir'}
+                              </Text>
                             </View>
                           </View>
                         </View>

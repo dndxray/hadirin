@@ -13,6 +13,7 @@ export type CloudAttendance = {
   sessionId: string;
   practitionerId: string;
   checkedInAt: number | null;
+  timeliness?: 'on_time' | 'late';
   session: SessionSummary;
 };
 export type PermissionRequest = {

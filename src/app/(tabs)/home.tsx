@@ -200,6 +200,11 @@ export default function HomeScreen() {
             label="Izin"
             onPress={() => router.push('/riwayat-izin' as any)}
           />
+          <QuickAction
+            kind="tagihan"
+            label="Tagihan"
+            onPress={() => router.push('/tagihan' as any)}
+          />
         </View>
 
         {/* Jadwal hari ini */}

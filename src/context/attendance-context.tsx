@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/firebase';
+import { triggerAttendanceTimelinessProcessing } from '@/services/payment-service';
 import { recordParticipation } from '@/services/practitioner-service';
 import type { CloudAttendance, CloudSession, PermissionRequest } from '@/types/practitioner';
 import type { CheckInEvidence } from '@/types/sprint-three';
@@ -86,7 +87,11 @@ function Subscriptions({ uid, retry, children }: PropsWithChildren<{ uid?: strin
   return <Context.Provider value={{
     sessions, records: attendanceState.data, permissions: permissionState.data,
     sessionState, attendanceState, permissionState, hasAttended, retry,
-    checkIn: (id, evidence) => recordParticipation(id, undefined, evidence),
+    checkIn: async (id, evidence) => {
+      const attendanceId = await recordParticipation(id, undefined, evidence);
+      void triggerAttendanceTimelinessProcessing(attendanceId);
+      return attendanceId;
+    },
     submitPermission: (id, reason) => recordParticipation(id, reason),
   }}>{children}</Context.Provider>;
 }

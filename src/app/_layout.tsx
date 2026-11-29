@@ -43,6 +43,8 @@ function RootNavigator() {
           <Stack.Screen name="izin" />
           <Stack.Screen name="jadwal" options={{ animation: 'none' }} />
           <Stack.Screen name="lab-management" />
+          <Stack.Screen name="tagihan" />
+          <Stack.Screen name="tagihan/[billId]" />
         </Stack.Protected>
       </Stack>
       {loading ? (

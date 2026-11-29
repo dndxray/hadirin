@@ -17,7 +17,11 @@ service cloud.firestore {
     }
 
     function isAsisten() {
-      return hasRole('asisten');
+      return hasRole('asisten') || hasRole('asprak');
+    }
+
+    function isAslab() {
+      return hasRole('aslab');
     }
 
     function isPraktikan() {
@@ -224,6 +228,31 @@ service cloud.firestore {
         && request.resource.data.toUserId is string
         && request.resource.data.read == false;
       allow delete: if false;
+    }
+
+    // Tagihan denda keterlambatan (hanya ditulis oleh backend Admin SDK)
+    match /fineBills/{attendanceId} {
+      allow get: if signedIn() && (
+        isAslab() || isAsisten() ||
+        (!exists(/databases/$(database)/documents/fineBills/$(attendanceId)) || resource.data.practitionerId == request.auth.uid)
+      );
+      allow list: if signedIn() && (isAslab() || isAsisten() || resource.data.practitionerId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Percobaan pembayaran Midtrans Snap (hanya dibaca pemilik, ditulis backend)
+    match /paymentAttempts/{orderId} {
+      allow get: if signedIn() && (
+        !exists(/databases/$(database)/documents/paymentAttempts/$(orderId)) || resource.data.practitionerId == request.auth.uid
+      );
+      allow list: if signedIn() && resource.data.practitionerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Event notifikasi untuk backend pengirim push (hanya dibaca penerima)
+    match /notificationEvents/{eventId} {
+      allow read: if signedIn() && resource.data.recipientId == request.auth.uid;
+      allow create, update, delete: if false;
     }
   }
 }

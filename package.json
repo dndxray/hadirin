@@ -60,7 +60,9 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test:unit": "node --test tests/attendance-location.test.mjs tests/device-location.test.mjs tests/device-notifications.test.mjs tests/sentiment.test.mjs",
+    "backend": "node backend/server.mjs",
+    "test:unit": "node --test tests/attendance-location.test.mjs tests/device-location.test.mjs tests/device-notifications.test.mjs tests/sentiment.test.mjs tests/fadhil-fines-payment.test.mjs",
+    "test:fadhil": "node --test tests/fadhil-fines-payment.test.mjs",
     "test:rules": "node --test tests/firestore.rules.test.mjs",
     "test:sprint3:web": "node tests/sprint-three-fixture.mjs seed && python tests/sprint-three-ui.py"
   },
