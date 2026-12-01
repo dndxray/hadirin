@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,12 +7,23 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { authColors } from '@/components/auth-ui';
 import { BackButton } from '@/components/back-button';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/firebase';
+import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
 import { DAY_FULL, getWeekRange, MONTH_FULL, sessionMs, weekRangeLabel } from '@/utils/schedule';
 import { getSessionSchedule, getSessionStatus } from '@/utils/session-status';
 import { useLabs } from '../../../features/lab-management/use-labs';
 
 type Period = 'day' | 'week' | 'month';
+
+type LabScheduleSession = {
+  id: string;
+  labId?: string;
+  room?: string;
+  courseName?: string;
+  className?: string;
+  dateLabel?: string;
+  timeRange?: string;
+  assistantName?: string;
+};
 
 const PERIODS: { key: Period; label: string }[] = [
   { key: 'day', label: 'Hari' },
@@ -56,65 +66,11 @@ function startMs(session: any): number | null {
   return getSessionSchedule(session)?.start.getTime() ?? sessionMs(session);
 }
 
-/** Semua sesi dari mata kuliah yang dipegang aslab, realtime dari Firestore. */
-function useAslabSessions(uid: string | undefined) {
-  const [sessions, setSessions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!uid) return;
-    let active = true;
-    let unsubs: (() => void)[] = [];
-    const byCourse = new Map<string, any[]>();
-
-    const fail = (err: any) => {
-      console.warn('[Jadwal Aslab] gagal memuat:', err.code ?? err.message);
-      if (!active) return;
-      setError(`Gagal memuat jadwal (${err.code ?? 'unknown'}).`);
-      setLoading(false);
-    };
-
-    getDocs(query(collection(db, 'aslabScopes'), where('uid', '==', uid)))
-      .then((scopes) => {
-        if (!active) return;
-        const courseIds = scopes.docs.map((d) => String(d.data().courseId ?? '')).filter(Boolean);
-
-        if (courseIds.length === 0) {
-          setError('Akun ini belum ditugaskan ke mata kuliah mana pun (aslabScopes kosong).');
-          setLoading(false);
-          return;
-        }
-
-        // Rules hanya mengizinkan baca sesi per mata kuliah, jadi query-nya per courseId.
-        unsubs = courseIds.map((courseId) =>
-          onSnapshot(
-            query(collection(db, 'sessions'), where('courseId', '==', courseId)),
-            (snap) => {
-              byCourse.set(courseId, snap.docs.map((d) => ({ ...d.data(), id: d.id })));
-              setSessions(Array.from(byCourse.values()).flat());
-              if (byCourse.size === courseIds.length) setLoading(false);
-            },
-            fail,
-          ),
-        );
-      })
-      .catch(fail);
-
-    return () => {
-      active = false;
-      unsubs.forEach((unsubscribe) => unsubscribe());
-    };
-  }, [uid]);
-
-  return { sessions, loading, error };
-}
-
 export default function AslabJadwalScreen() {
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();
   const { labs } = useLabs();
-  const { sessions, loading, error } = useAslabSessions(profile?.uid);
+  const { rows: sessions, loading, error } = useAslabCourseData(profile?.uid, 'sessions');
   const [period, setPeriod] = useState<Period>('week');
   const [offset, setOffset] = useState(0);
   const [now, setNow] = useState(() => new Date());
@@ -126,7 +82,7 @@ export default function AslabJadwalScreen() {
   }, []);
 
   const range = getRange(period, offset, now);
-  const visible = sessions
+  const visible = (sessions as LabScheduleSession[])
     .filter((s) => {
       const ms = startMs(s);
       return ms !== null && ms >= range.start.getTime() && ms < range.end.getTime();

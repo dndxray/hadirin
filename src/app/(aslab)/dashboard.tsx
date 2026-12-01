@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -10,12 +10,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
 
 import { authColors } from '@/components/auth-ui';
 import { HomeIllustration } from '@/components/home-illustration';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/firebase';
+import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
 import { useLabs } from '../../../features/lab-management/use-labs';
 import { todayLabel as formatTodayLabel, greeting } from '@/utils/home-format';
 
@@ -34,19 +33,12 @@ export default function AslabDashboardScreen() {
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();
   const { labs } = useLabs();
-  const [totalPraktikan, setTotalPraktikan] = useState(0);
+  const { rows: assignments, courseIds, loading, error } = useAslabCourseData(profile?.uid, 'labAssignments');
   const [search, setSearch] = useState('');
-
-  // Ngitung total praktikan dari seluruh labAssignments
-  useEffect(() => {
-    const q = query(collection(db, 'labAssignments'), where('role', '==', 'praktikan'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => setTotalPraktikan(snap.size),
-      (err) => console.warn('[Dashboard] gagal hitung praktikan:', err.code),
-    );
-    return () => unsub();
-  }, []);
+  const totalLabs = labs.filter((lab) => courseIds.includes(lab.courseId)).length;
+  const totalPraktikan = new Set(assignments
+    .filter((assignment) => assignment.role === 'praktikan' && typeof assignment.uid === 'string' && assignment.uid)
+    .map((assignment) => assignment.uid)).size;
 
   const firstName = profile?.name?.split(' ')[0] || 'Aslab';
 
@@ -105,17 +97,17 @@ export default function AslabDashboardScreen() {
             </View>
             <View>
               <Text style={styles.dateText}>Data Laboratorium</Text>
-              <Text style={styles.dateSubText}>Pantauan secara real-time</Text>
+              <Text style={styles.dateSubText}>{error ?? 'Pantauan secara real-time'}</Text>
             </View>
           </View>
 
           <View style={styles.statsRow}>
             <View style={styles.statCard}>
-              <Text style={styles.statNumber}>{labs.length}</Text>
+              <Text style={styles.statNumber}>{loading || error ? '—' : totalLabs}</Text>
               <Text style={styles.statLabel}>Total Lab</Text>
             </View>
             <View style={styles.statCard}>
-              <Text style={styles.statNumber}>{totalPraktikan}</Text>
+              <Text style={styles.statNumber}>{loading || error ? '—' : totalPraktikan}</Text>
               <Text style={styles.statLabel}>Praktikan</Text>
             </View>
           </View>

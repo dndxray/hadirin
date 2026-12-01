@@ -1,10 +1,9 @@
-import Constants from 'expo-constants';
-import { Platform } from 'react-native';
-
 import { auth } from '@/lib/firebase';
 import { pushRegistrationGeneration, savePushToken, unregisterPushTokenForCurrentUser } from '@/services/push-registration';
-import { notificationTarget } from '@/utils/notification-routing';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
+import { notificationTarget } from '@/utils/notification-routing';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
 export type PushStatus = { phase: 'not-requested' | 'denied' | 'ready' | 'error' | 'unsupported'; message: string; canAskAgain?: boolean };
 export type ReceivedPush = { id: string; title: string; body: string; data: Record<string, unknown> };
@@ -16,60 +15,90 @@ async function sdk() {
 
 export async function registerDeviceNotifications(uid: string, requestPermission: boolean): Promise<PushStatus> {
   const version = pushRegistrationGeneration();
-  if (Platform.OS === 'web') return { phase: 'unsupported', message: 'Push Expo tidak didukung di browser. Gunakan development build Android/iOS untuk menerima push.' };
-  if (Constants.appOwnership === 'expo') return { phase: 'unsupported', message: 'Gunakan development build Hadirin, bukan Expo Go, untuk menguji push notification.' };
+  if (Platform.OS === 'web') {
+    return { phase: 'unsupported', message: 'Push FCM tidak didukung di browser. Gunakan development build Android untuk menerima push.' };
+  }
+  if (Platform.OS !== 'android') {
+    return { phase: 'unsupported', message: 'Push FCM langsung saat ini hanya dikonfigurasi untuk Android.' };
+  }
+  if (Constants.appOwnership === 'expo') {
+    return { phase: 'unsupported', message: 'Gunakan development build Hadirin, bukan Expo Go, untuk menguji push notification.' };
+  }
+
   try {
     const notifications = await sdk();
-    if (Platform.OS === 'android') await notifications.setNotificationChannelAsync('praktikum', {
+    await notifications.setNotificationChannelAsync('praktikum', {
       name: 'Kegiatan praktikum', importance: notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 150, 250], sound: 'default',
     });
+
     let permission = await notifications.getPermissionsAsync();
-    const allowed = () => permission.granted || permission.ios?.status === notifications.IosAuthorizationStatus.PROVISIONAL;
+    const allowed = () => permission.granted;
     if (!allowed() && permission.canAskAgain && requestPermission) permission = await notifications.requestPermissionsAsync();
     if (!allowed()) {
       if (permission.status === 'denied') await unregisterPushTokenForCurrentUser();
-      return { phase: permission.status === 'denied' ? 'denied' : 'not-requested', canAskAgain: permission.canAskAgain,
+      return {
+        phase: permission.status === 'denied' ? 'denied' : 'not-requested',
+        canAskAgain: permission.canAskAgain,
         message: permission.status === 'denied'
           ? 'Izin notifikasi ditolak. Izinkan notifikasi Hadirin di pengaturan perangkat, lalu periksa kembali.'
-          : 'Aktifkan notifikasi untuk menerima pemberitahuan sesi dan keputusan izin.' };
+          : 'Aktifkan notifikasi untuk menerima pemberitahuan sesi dan keputusan izin.',
+      };
     }
-    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-    if (typeof projectId !== 'string' || !projectId) throw new Error('Project ID Expo/EAS belum diatur pada konfigurasi aplikasi.');
+
+    // Token FCM asli milik perangkat ini (bukan ExpoPushToken).
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let token: Awaited<ReturnType<typeof notifications.getExpoPushTokenAsync>>;
+    let token: Awaited<ReturnType<typeof notifications.getDevicePushTokenAsync>>;
     try {
       token = await Promise.race([
-        notifications.getExpoPushTokenAsync({ projectId }),
+        notifications.getDevicePushTokenAsync(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Layanan token belum merespons dalam 15 detik. Periksa internet dan konfigurasi FCM/APNs, lalu coba lagi.')), 15_000);
+          timer = setTimeout(() => reject(new Error('Layanan FCM belum merespons dalam 15 detik. Periksa internet dan google-services.json, lalu coba lagi.')), 15_000);
         }),
       ]);
     } finally { if (timer) clearTimeout(timer); }
+
+    if (typeof token.data !== 'string' || !token.data) {
+      throw new Error('Token FCM dari perangkat tidak valid. Coba daftar ulang notifikasi.');
+    }
     await savePushToken(uid, token.data, version);
-    return { phase: 'ready', message: 'Izin diberikan dan token perangkat tersimpan. Siap menerima push jika pengiriman dan kredensial layanan tim sudah dikonfigurasi.' };
+    return { phase: 'ready', message: 'Izin diberikan dan token FCM perangkat tersimpan. Siap menerima push jika backend sudah berjalan dengan kredensial Firebase Admin.' };
   } catch (error) {
     const message = error && typeof error === 'object' && 'code' in error
       ? firebaseErrorMessage(error) : (error as Error)?.message;
-    return { phase: 'error', message: `Notifikasi belum siap. ${message || 'Periksa koneksi, development build, dan konfigurasi FCM/APNs milik tim.'}` };
+    return { phase: 'error', message: `Notifikasi belum siap. ${message || 'Periksa koneksi, development build, dan konfigurasi FCM (google-services.json).'}` };
   }
 }
 
-export async function listenDeviceNotifications(onReceive: (push: ReceivedPush) => void,
-  onResponse: (push: ReceivedPush) => void, onTokenChanged: () => void): Promise<() => void> {
+export async function listenDeviceNotifications(
+  onReceive: (push: ReceivedPush) => void,
+  onResponse: (push: ReceivedPush) => void,
+  onTokenChanged: () => void,
+): Promise<() => void> {
   if (Platform.OS === 'web' || Constants.appOwnership === 'expo') return () => {};
   const notifications = await sdk();
   let disposed = false;
-  const read = (notification: import('expo-notifications').Notification): ReceivedPush => ({
-    id: notification.request.identifier,
-    title: notification.request.content.title || 'Pemberitahuan praktikum',
-    body: notification.request.content.body || '', data: notification.request.content.data ?? {},
+
+  const read = (notification: import('expo-notifications').Notification): ReceivedPush => {
+    // Pada push FCM langsung, payload `data` bisa berada di content.data
+    // atau di trigger.remoteMessage.data; gabungkan keduanya.
+    const trigger = notification.request.trigger as unknown as { remoteMessage?: { data?: Record<string, unknown> } } | null;
+    return {
+      id: notification.request.identifier,
+      title: notification.request.content.title || 'Pemberitahuan praktikum',
+      body: notification.request.content.body || '',
+      data: { ...(trigger?.remoteMessage?.data ?? {}), ...(notification.request.content.data ?? {}) },
+    };
+  };
+
+  notifications.setNotificationHandler({
+    handleNotification: async notification => {
+      const uid = auth.currentUser?.uid;
+      const accepted = !!uid && !!notificationTarget(read(notification).data, uid);
+      return { shouldShowBanner: accepted, shouldShowList: accepted, shouldPlaySound: accepted, shouldSetBadge: false };
+    },
   });
-  notifications.setNotificationHandler({ handleNotification: async notification => {
-    const uid = auth.currentUser?.uid;
-    const accepted = !!uid && !!notificationTarget(notification.request.content.data, uid);
-    return { shouldShowBanner: accepted, shouldShowList: accepted, shouldPlaySound: accepted, shouldSetBadge: false };
-  } });
+
   const received = notifications.addNotificationReceivedListener(notification => { if (!disposed) onReceive(read(notification)); });
   const response = notifications.addNotificationResponseReceivedListener(event => {
     if (disposed) return;
@@ -77,11 +106,13 @@ export async function listenDeviceNotifications(onReceive: (push: ReceivedPush) 
     void notifications.clearLastNotificationResponseAsync().catch(() => {});
   });
   const token = notifications.addPushTokenListener(() => { if (!disposed) onTokenChanged(); });
+
   void notifications.getLastNotificationResponseAsync().then(async initial => {
     if (!disposed && initial) {
       onResponse(read(initial.notification));
       await notifications.clearLastNotificationResponseAsync();
     }
   }).catch(() => {});
+
   return () => { disposed = true; received.remove(); response.remove(); token.remove(); };
 }

@@ -10,10 +10,12 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 
 import { authColors } from '@/components/auth-ui';
 import { StateView } from '@/components/state-view';
+import { useAuth } from '@/context/auth-context';
+import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
 import { db } from '@/lib/firebase';
 
 type FineBill = {
@@ -60,29 +62,10 @@ function badgeFor(bill: FineBill) {
 
 export default function KeuanganAslabScreen() {
   const insets = useSafeAreaInsets();
-  const [bills, setBills] = useState<FineBill[]>([]);
+  const { profile } = useAuth();
+  const { rows, loading, error } = useAslabCourseData(profile?.uid, 'fineBills');
   const [users, setUsers] = useState<Map<string, UserMeta>>(new Map());
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'unpaid' | 'paid'>('unpaid');
-
-  // Ambil semua tagihan
-  useEffect(() => {
-    const q = query(collection(db, 'fineBills'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const data = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FineBill));
-        setBills(data);
-        setLoading(false);
-      },
-      (err) => {
-        setError(err.message);
-        setLoading(false);
-      }
-    );
-    return () => unsub();
-  }, []);
 
   // Ambil semua user untuk enrich nama & NIM
   useEffect(() => {
@@ -102,12 +85,15 @@ export default function KeuanganAslabScreen() {
   }, []);
 
   const enriched = useMemo(() => {
-    return bills.map((b) => ({
-      ...b,
-      practitionerName: users.get(b.practitionerId)?.name ?? 'Praktikan',
-      practitionerNim: users.get(b.practitionerId)?.nim ?? '-',
-    }));
-  }, [bills, users]);
+    return (rows as FineBill[])
+      .slice()
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0))
+      .map((b) => ({
+        ...b,
+        practitionerName: users.get(b.practitionerId)?.name ?? 'Praktikan',
+        practitionerNim: users.get(b.practitionerId)?.nim ?? '-',
+      }));
+  }, [rows, users]);
 
   const unpaid = enriched.filter((b) => b.status === 'unpaid');
   const paid = enriched.filter((b) => b.status === 'paid');

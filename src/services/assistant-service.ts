@@ -48,6 +48,7 @@ export type SessionInput = {
 // In-memory cache for user profile resolution (UID -> { name, nim })
 const userProfileCache = new Map<string, { name: string; nim: string }>();
 const aiInFlight = new Set<string>();
+const sessionStatusSyncInFlight = new Set<string>();
 
 // Jadwal sesi disimpan sebagai Timestamp supaya Firestore Rules bisa
 // membandingkannya dengan waktu server (presensi di luar jam ditolak server).
@@ -392,13 +393,6 @@ export async function setSessionStatus(
     }
     const schedule = getSessionSchedule(sessionData);
     if (!schedule) throw new Error('Jadwal sesi belum lengkap dan tidak dapat dibuka.');
-    const now = new Date();
-    if (schedule && now < schedule.start) {
-      throw new Error('Sesi belum bisa dibuka sebelum jam mulai.');
-    }
-    if (now >= schedule.end) {
-      throw new Error('Sesi sudah berakhir dan tidak bisa dibuka lagi.');
-    }
     const lab = await assertAssignedAssistant(user.uid, sessionData.courseId, sessionData.labId);
     if (!sessionData.classId) throw new Error('Kelas sesi belum ditentukan.');
 
@@ -447,44 +441,57 @@ export async function setSessionStatus(
       throw new Error('Ada akun praktikan pada penempatan yang tidak dapat ditemukan.');
     }
 
-    await updateDoc(sessionRef, {
-      status: newStatus,
-      participantIds: participantSnapshots.map((participant) => participant.uid),
-      participantSnapshots,
-      openedAt: serverTimestamp(),
-      openedByUid: user.uid,
-      scheduledStartAt: Timestamp.fromDate(schedule.start),
-      scheduledEndAt: Timestamp.fromDate(schedule.end),
-      attendanceRadiusMeters: lab.radiusMeters,
-      graceMinutes: lab.graceMinutes,
-      labSnapshot: {
-        id: lab.id,
-        courseId: lab.courseId,
-        name: lab.name,
-        locationLabel: lab.locationLabel ?? '',
-        latitude: lab.latitude,
-        longitude: lab.longitude,
-        radiusMeters: lab.radiusMeters,
+    try {
+      await updateDoc(sessionRef, {
+        status: newStatus,
+        participantIds: participantSnapshots.map((participant) => participant.uid),
+        participantSnapshots,
+        openedAt: serverTimestamp(),
+        openedByUid: user.uid,
+        scheduledStartAt: Timestamp.fromDate(schedule.start),
+        scheduledEndAt: Timestamp.fromDate(schedule.end),
+        attendanceRadiusMeters: lab.radiusMeters,
         graceMinutes: lab.graceMinutes,
-      },
-      updatedAt: serverTimestamp(),
-    });
+        labSnapshot: {
+          id: lab.id,
+          courseId: lab.courseId,
+          name: lab.name,
+          locationLabel: lab.locationLabel ?? '',
+          latitude: lab.latitude,
+          longitude: lab.longitude,
+          radiusMeters: lab.radiusMeters,
+          graceMinutes: lab.graceMinutes,
+        },
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error: any) {
+      if (error?.code === 'permission-denied') {
+        throw new Error('Server menolak membuka sesi. Pastikan waktu server sudah masuk jadwal dan sesi belum berakhir, lalu coba lagi.');
+      }
+      throw error;
+    }
     return;
   }
 
   if (
     sessionData.assistantId !== user.uid ||
-    normalizeSessionStatus(sessionData.status) !== 'open' ||
-    getSessionStatus(sessionData) !== 'open'
+    normalizeSessionStatus(sessionData.status) !== 'open'
   ) {
     throw new Error('Sesi ini tidak sedang berjalan sebagai tanggung jawabmu.');
   }
-  await updateDoc(sessionRef, {
-    status: 'closed',
-    closedAt: serverTimestamp(),
-    closedByUid: user.uid,
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await updateDoc(sessionRef, {
+      status: 'closed',
+      closedAt: serverTimestamp(),
+      closedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error: any) {
+    if (error?.code === 'permission-denied') {
+      throw new Error('Server menolak menutup sesi. Sesi mungkin sudah berakhir atau bukan lagi tanggung jawab akun ini.');
+    }
+    throw error;
+  }
 }
 
 export async function syncSessionStatuses(
@@ -496,12 +503,19 @@ export async function syncSessionStatuses(
       id: session.id,
       current: normalizeSessionStatus(session.status),
       next: getSessionStatus(session),
+      hasServerEnd: session.scheduledEndAt instanceof Timestamp,
     }))
-    .filter((item) => item.current !== item.next);
+    .filter((item) => item.current !== item.next && item.next === 'closed' && item.hasServerEnd);
 
-  await Promise.allSettled(
-    pending.map((item) => updateDoc(doc(db!, 'sessions', item.id), { status: item.next }))
-  );
+  await Promise.all(pending.map(async (item) => {
+    if (sessionStatusSyncInFlight.has(item.id)) return;
+    sessionStatusSyncInFlight.add(item.id);
+    try {
+      await updateDoc(doc(db!, 'sessions', item.id), { status: item.next });
+    } finally {
+      sessionStatusSyncInFlight.delete(item.id);
+    }
+  }));
 }
 
 export function subscribeAssistantSessions(
@@ -515,7 +529,16 @@ export function subscribeAssistantSessions(
   }
   const q = query(collection(db, 'sessions'), where('assistantId', '==', uid));
 
-  return onSnapshot(
+  let latestSessions: Session[] = [];
+  let hasServerSnapshot = false;
+  const syncExpiredSessions = () => {
+    if (hasServerSnapshot) {
+      void syncSessionStatuses(latestSessions).catch((error) => {
+        onError(error instanceof Error ? error : new Error(String(error)));
+      });
+    }
+  };
+  const unsubscribe = onSnapshot(
     q,
     { includeMetadataChanges: true },
     (snapshot: any) => {
@@ -537,6 +560,8 @@ export function subscribeAssistantSessions(
           className: raw.className ?? raw.kelas ?? '',
           date: dateStr,
           dateTimestamp: dateValue,
+          scheduledStartAt: raw.scheduledStartAt,
+          scheduledEndAt: raw.scheduledEndAt,
           dateLabel: raw.dateLabel ?? dateStr,
           startTime: raw.startTime ?? '',
           endTime: raw.endTime ?? '',
@@ -552,10 +577,18 @@ export function subscribeAssistantSessions(
           participantSnapshots: raw.participantSnapshots ?? [],
         };
       });
+      latestSessions = items;
+      hasServerSnapshot = !snapshot.metadata.fromCache;
       onData(items, snapshot.metadata.fromCache);
+      syncExpiredSessions();
     },
     onError
   );
+  const interval = setInterval(syncExpiredSessions, 60_000);
+  return () => {
+    clearInterval(interval);
+    unsubscribe();
+  };
 }
 
 export function subscribeSessionAttendances(

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -65,10 +65,17 @@ export default function AttendanceHistoryScreen() {
   const { profile, loading: authLoading } = useAuth();
   const { records, sessions, permissions, attendanceState, sessionState, retry } = useAttendance();
 
-  const [currentSemester] = useState(() => semesterOf(Date.now()));
   const [semesterKey, setSemesterKey] = useState<string | null>(null);
   const [semesterOpen, setSemesterOpen] = useState(false);
   const [openCourse, setOpenCourse] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const currentSemester = useMemo(() => semesterOf(now), [now]);
 
   const attendedIds = useMemo(() => new Set(records.map((r) => r.sessionId)), [records]);
 
@@ -118,15 +125,13 @@ export default function AttendanceHistoryScreen() {
     return Array.from(map.values()).sort((a, b) => b.order - a.order);
   }, [allSessions, currentSemester]);
 
-  const activeSemester =
-    semesters.find((s) => s.key === semesterKey) ??
-    currentSemester;
+  const activeSemester = semesters.find((s) => s.key === semesterKey) ?? currentSemester;
 
   const courses = useMemo<CourseRow[]>(() => {
     const groups = new Map<string, CourseRow>();
     for (const s of allSessions) {
       const sem = s.ms !== null ? semesterOf(s.ms) : currentSemester;
-      if (activeSemester && sem.key !== activeSemester.key) continue;
+      if (sem.key !== activeSemester.key) continue;
       const key = `${s.courseName}||${s.className}`;
       let row = groups.get(key);
       if (!row) {

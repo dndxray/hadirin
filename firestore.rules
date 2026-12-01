@@ -54,7 +54,8 @@ service cloud.firestore {
     }
 
     function validPushTokens(data) {
-      return data.get('expoPushTokens', []) is list && data.get('expoPushTokens', []).size() <= 20;
+      return data.get('expoPushTokens', []) is list && data.get('expoPushTokens', []).size() <= 20
+        && data.get('fcmTokens', []) is list && data.get('fcmTokens', []).size() <= 20;
     }
 
     // --- FUNGSI VALIDASI LAB ---
@@ -124,7 +125,13 @@ service cloud.firestore {
 
     // --- KOLEKSI PENEMPATAN & RIWAYAT PINDAH LAB (Hanya Aslab di Scope) ---
     match /labAssignments/{assignmentId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && (
+        resource.data.uid == request.auth.uid
+        || isAslabFor(resource.data.courseId)
+        || (isAsprakApproved()
+          && resource.data.role == 'praktikan'
+          && asprakPlaced(resource.data.courseId, resource.data.labId))
+      );
       allow create, update: if isAslabFor(request.resource.data.courseId)
         && assignmentId == request.resource.data.courseId + '_' + request.resource.data.role + '_' + request.resource.data.uid
         && request.resource.data.role in ['praktikan', 'asprak']
@@ -134,7 +141,8 @@ service cloud.firestore {
     }
 
     match /assignmentMoves/{moveId} {
-      allow read: if signedIn();
+      allow read: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAslabFor(resource.data.courseId));
       allow create: if isAslabFor(request.resource.data.courseId)
         && request.resource.data.movedBy == request.auth.uid
         && request.resource.data.movedAt == request.time
@@ -295,7 +303,8 @@ service cloud.firestore {
           && changed().hasOnly(['status', 'closedAt', 'closedByUid', 'updatedAt'])
           && request.resource.data.closedByUid == request.auth.uid
           && request.resource.data.closedAt == request.time
-          && request.time < resource.data.scheduledEndAt;
+          && (!('scheduledEndAt' in resource.data)
+              || request.time < resource.data.scheduledEndAt);
       }
 
       // Sinkron status otomatis setelah jam selesai (syncSessionStatuses).
@@ -345,6 +354,10 @@ service cloud.firestore {
         && id == request.resource.data.sessionId + '_' + request.auth.uid
         && participant(request.resource.data.sessionId)
         && sessionData(request.resource.data.sessionId).status == 'open'
+        && sessionData(request.resource.data.sessionId).scheduledStartAt is timestamp
+        && sessionData(request.resource.data.sessionId).scheduledEndAt is timestamp
+        && request.time >= sessionData(request.resource.data.sessionId).scheduledStartAt
+        && request.time < sessionData(request.resource.data.sessionId).scheduledEndAt
         && request.resource.data.checkedInAt == request.time
         && validSummary(request.resource.data)
         && validAttendanceLocation(request.resource.data)
@@ -373,6 +386,8 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && request.resource.data.createdAt == request.time
         && request.resource.data.ai == {'status': 'pending'}
+        && sessionData(request.resource.data.sessionId).scheduledEndAt is timestamp
+        && request.time < sessionData(request.resource.data.sessionId).scheduledEndAt
         && validSummary(request.resource.data)
         && !existsAfter(/databases/$(database)/documents/attendance/$(id));
 
@@ -396,11 +411,9 @@ service cloud.firestore {
 
     // --- KOLEKSI DENDA (Fadhil - Sesuai Scope Aslab) ---
     match /fineBills/{billId} {
-      allow get: if isAslabFor(resource.data.courseId)
-                  || isAsprakApproved()
-                  || (isPraktikan() && (resource == null || resource.data.practitionerId == request.auth.uid));
+      allow get: if (isPraktikan() && (resource == null || resource.data.practitionerId == request.auth.uid))
+                  || isAslabFor(resource.data.courseId);
       allow list: if isAslabFor(resource.data.courseId)
-                  || isAsprakApproved()
                   || (isPraktikan() && resource.data.practitionerId == request.auth.uid);
       allow write: if false;
     }
