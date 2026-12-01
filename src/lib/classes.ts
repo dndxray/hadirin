@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -78,7 +79,7 @@ export function subscribeAsprakClasses(
   let active = true;
   let unsubClasses: Unsubscribe | null = null;
   let unsubMyAssignments: Unsubscribe | null = null;
-  let unsubCourseAssignments: Unsubscribe | null = null;
+  let unsubCourseAssignments: Unsubscribe[] = [];
 
   let courseMap = new Map<string, string>();
   let labMap = new Map<string, string>();
@@ -90,7 +91,10 @@ export function subscribeAsprakClasses(
   let rawClasses: { id: string; name: string; courseId: string; legacyCourse: string; room: string }[] = [];
   let myAsprakAssignments: { courseId: string; labId: string }[] = [];
   let coursePraktikanAssignments: { uid: string; courseId: string; classId: string; labId: string }[] = [];
-  let subscribedCoursesKey = '';
+  let assignmentGroups = new Map<string, { uid: string; courseId: string; classId: string; labId: string }[]>();
+  let subscribedScopesKey = '';
+  let scopeGeneration = 0;
+  let profileLoadVersion = 0;
 
   const emit = () => {
     if (!active) return;
@@ -151,12 +155,8 @@ export function subscribeAsprakClasses(
     onData({ classes: visibleClasses, assignedCourseNames });
   };
 
-  Promise.all([
-    getDocs(collection(db, 'courses')),
-    getDocs(collection(db, 'labs')),
-    getDocs(collection(db, 'users')),
-  ])
-    .then(([coursesSnap, labsSnap, usersSnap]) => {
+  Promise.all([getDocs(collection(db, 'courses')), getDocs(collection(db, 'labs'))])
+    .then(([coursesSnap, labsSnap]) => {
       if (!active) return;
 
       courseMap = new Map(
@@ -168,18 +168,6 @@ export function subscribeAsprakClasses(
       labMap = new Map(
         labsSnap.docs.map((d) => [d.id, String(d.data().name ?? d.id)]),
       );
-      userMap = new Map(
-        usersSnap.docs.map((d) => [
-          d.id,
-          {
-            name: String(d.data().name ?? 'Praktikan'),
-            nim: String(d.data().nim ?? '-'),
-            ...(typeof d.data().avatarId === 'string' ? { avatarId: d.data().avatarId } : {}),
-            ...(typeof d.data().avatarColor === 'string' ? { avatarColor: d.data().avatarColor } : {}),
-          },
-        ]),
-      );
-
       unsubClasses = onSnapshot(
         query(classesRef, orderBy('name')),
         (snap) => {
@@ -213,35 +201,84 @@ export function subscribeAsprakClasses(
           const courseIds = Array.from(
             new Set(myAsprakAssignments.map((a) => a.courseId)),
           ).slice(0, 30);
-          const nextKey = courseIds.slice().sort().join(',');
+          const scopes = Array.from(new Map(
+            myAsprakAssignments
+              .filter((assignment) => courseIds.includes(assignment.courseId) && assignment.labId)
+              .map((assignment) => [`${assignment.courseId}::${assignment.labId}`, assignment]),
+          ).values());
+          const nextKey = scopes
+            .map((scope) => `${scope.courseId}::${scope.labId}`)
+            .sort()
+            .join(',');
 
-          if (nextKey !== subscribedCoursesKey) {
-            subscribedCoursesKey = nextKey;
-            unsubCourseAssignments?.();
-            unsubCourseAssignments = null;
+          if (nextKey !== subscribedScopesKey) {
+            subscribedScopesKey = nextKey;
+            scopeGeneration += 1;
+            const generation = scopeGeneration;
+            unsubCourseAssignments.forEach((unsubscribe) => unsubscribe());
+            unsubCourseAssignments = [];
+            assignmentGroups.clear();
+            coursePraktikanAssignments = [];
+            userMap.clear();
 
-            if (courseIds.length === 0) {
-              coursePraktikanAssignments = [];
+            if (scopes.length === 0) {
+              profileLoadVersion += 1;
               emit();
               return;
             }
 
-            unsubCourseAssignments = onSnapshot(
-              query(collection(db, 'labAssignments'), where('courseId', 'in', courseIds)),
-              (pSnap) => {
-                coursePraktikanAssignments = pSnap.docs
-                  .map((d) => d.data())
-                  .filter((d) => d.role === 'praktikan')
-                  .map((d) => ({
-                    uid: String(d.uid ?? ''),
-                    courseId: String(d.courseId ?? ''),
-                    classId: String(d.classId ?? ''),
-                    labId: String(d.labId ?? ''),
-                  }));
-                emit();
-              },
-              onError,
-            );
+            unsubCourseAssignments = scopes.map((scope) => {
+              const scopeKey = `${scope.courseId}::${scope.labId}`;
+              return onSnapshot(
+                query(
+                  collection(db, 'labAssignments'),
+                  where('role', '==', 'praktikan'),
+                  where('courseId', '==', scope.courseId),
+                  where('labId', '==', scope.labId),
+                ),
+                (pSnap) => {
+                  if (!active || generation !== scopeGeneration) return;
+                  assignmentGroups.set(scopeKey, pSnap.docs.map((d) => ({
+                    uid: String(d.data().uid ?? ''),
+                    courseId: String(d.data().courseId ?? ''),
+                    classId: String(d.data().classId ?? ''),
+                    labId: String(d.data().labId ?? ''),
+                  })).filter((assignment) => assignment.uid && assignment.classId));
+                  coursePraktikanAssignments = Array.from(assignmentGroups.values()).flat();
+                  const version = ++profileLoadVersion;
+                  const participantUids = Array.from(new Set(coursePraktikanAssignments.map((item) => item.uid)));
+                  void Promise.all(participantUids.map(async (participantUid) => {
+                    const profile = await getDoc(doc(db, 'users', participantUid));
+                    if (!profile.exists()) return null;
+                    const data = profile.data();
+                    return [participantUid, {
+                      name: String(data.name ?? 'Praktikan'),
+                      nim: String(data.nim ?? '-'),
+                      ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
+                      ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}),
+                    }] as const;
+                  })).then((profiles) => {
+                    if (!active || generation !== scopeGeneration || version !== profileLoadVersion) return;
+                    const nextUserMap = new Map<string, {
+                      name: string;
+                      nim: string;
+                      avatarId?: string;
+                      avatarColor?: string;
+                    }>();
+                    profiles.forEach((profile) => {
+                      if (profile) nextUserMap.set(profile[0], profile[1]);
+                    });
+                    userMap = nextUserMap;
+                    emit();
+                  }).catch((error) => {
+                    if (active && generation === scopeGeneration && version === profileLoadVersion) {
+                      onError(error instanceof Error ? error : new Error(String(error)));
+                    }
+                  });
+                },
+                onError,
+              );
+            });
           } else {
             emit();
           }
@@ -257,7 +294,7 @@ export function subscribeAsprakClasses(
     active = false;
     unsubClasses?.();
     unsubMyAssignments?.();
-    unsubCourseAssignments?.();
+    unsubCourseAssignments.forEach((unsubscribe) => unsubscribe());
   };
 }
 

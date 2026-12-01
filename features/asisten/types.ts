@@ -26,6 +26,8 @@ export interface Session {
   className?: string;
   date: string;        // 'YYYY-MM-DD'
   dateTimestamp?: Date | string | { toMillis(): number };
+  scheduledStartAt?: Date | { toDate(): Date };
+  scheduledEndAt?: Date | { toDate(): Date };
   dateLabel?: string;   // 'Kamis, 12 November 2026'
   startTime: string;   // 'HH:mm'
   endTime: string;     // 'HH:mm'
