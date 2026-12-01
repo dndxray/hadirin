@@ -79,7 +79,7 @@ with sync_playwright() as pw:
         expect(page.get_by_text('Sesi tidak tersedia untuk akunmu', exact=True)).to_be_visible()
         # Actual push APIs are native-only, and the web page says so explicitly.
         page.goto(f'{BASE}/profil', wait_until='domcontentloaded')
-        expect(page.get_by_text('Push Expo tidak didukung di browser.', exact=False)).to_be_visible()
+        expect(page.get_by_text('Push FCM tidak didukung di browser.', exact=False)).to_be_visible()
         expect(page.get_by_role('button', name='Aktifkan notifikasi', exact=True)).to_be_disabled()
         page.get_by_role('button', name='Aktifkan notifikasi', exact=True).scroll_into_view_if_needed()
         page.screenshot(path=str(OUTPUT / 'sprint3-notification-web-state.png'))
