@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { loadTypescript } from './helpers/load-typescript.mjs';
 
 const uid = 'caesar';
-const token = 'ExpoPushToken[test_device_token_12345]';
+const token = 'f'.repeat(120);
 const routing = loadTypescript('src/utils/notification-routing.ts');
 
 test('payload notifikasi hanya mengarah ke route yang diizinkan dan pemilik yang cocok', () => {
@@ -24,10 +24,11 @@ test('payload notifikasi hanya mengarah ke route yang diizinkan dan pemilik yang
     assert.equal(routing.notificationTarget(data, uid), null);
   }
 });
-test('token Expo tervalidasi dan string sembarang bukan push token', () => {
-  assert.equal(routing.validExpoPushToken(token), true);
-  assert.equal(routing.validExpoPushToken('ExponentPushToken[test_legacy_token_123]'), true);
-  for (const value of [null, '', 'secret', 'ExpoPushToken[]', 'ExpoPushToken[has spaces in token]']) assert.equal(routing.validExpoPushToken(value), false);
+test('token FCM tervalidasi dan string sembarang bukan push token', () => {
+  assert.equal(routing.validFcmToken(token), true);
+  for (const value of [null, '', 'secret', 'ExpoPushToken[legacy_token_12345]', 'f'.repeat(49), 'f'.repeat(4097)]) {
+    assert.equal(routing.validFcmToken(value), false);
+  }
 });
 
 function registry() {
@@ -49,8 +50,8 @@ function registry() {
       updateDoc: async (ref, data) => {
         assert.equal(ref.id, auth.currentUser.uid);
         if (rejectWrites) throw new Error('offline');
-        for (const value of data.expoPushTokens.values) {
-          if (data.expoPushTokens.operation === 'add') remote.add(value); else remote.delete(value);
+        for (const value of data.fcmTokens.values) {
+          if (data.fcmTokens.operation === 'add') remote.add(value); else remote.delete(value);
         }
       },
     },
@@ -62,7 +63,7 @@ test('registrasi token bersifat idempoten, rotasi mengganti token, logout mencab
   await api.savePushToken(uid, token, api.pushRegistrationGeneration());
   await api.savePushToken(uid, token, api.pushRegistrationGeneration());
   assert.equal(remote.size, 1);
-  const replacement = 'ExpoPushToken[test_replacement_token_123]';
+  const replacement = 'g'.repeat(120);
   await api.savePushToken(uid, replacement, api.pushRegistrationGeneration());
   assert.deepEqual([...remote], [replacement]);
   await api.unregisterPushTokenForCurrentUser();
@@ -105,7 +106,7 @@ function device(options = {}) {
     setNotificationChannelAsync: async () => { events.push('channel'); },
     getPermissionsAsync: async () => options.permission ?? allowed,
     requestPermissionsAsync: async () => { events.push('request'); return options.requestedPermission ?? allowed; },
-    getExpoPushTokenAsync: async () => { events.push('token'); if (options.failToken) throw new Error('network-failed'); return { data: token }; },
+    getDevicePushTokenAsync: async () => { events.push('token'); if (options.failToken) throw new Error('network-failed'); return { type: 'android', data: token }; },
   };
   const api = loadTypescript('src/services/notification-device.ts', {
     'expo-constants': { appOwnership: options.expoGo ? 'expo' : null, expoConfig: { extra: { eas: { projectId: 'test-project' } } } },

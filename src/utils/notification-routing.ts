@@ -21,6 +21,6 @@ export function notificationTarget(data: Record<string, unknown> | null | undefi
   return null;
 }
 
-export function validExpoPushToken(value: unknown): value is string {
-  return typeof value === 'string' && /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]{10,200}\]$/.test(value);
+export function validFcmToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_:.-]{50,4096}$/.test(value);
 }
