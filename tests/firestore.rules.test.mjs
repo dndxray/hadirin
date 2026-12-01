@@ -120,6 +120,7 @@ test('SRS-60: waktu server membatasi presensi dan sesi legacy ditolak aman', asy
     doc(db(), 'permissionRequests', 'expired-open_caesar'),
     permission('caesar', 'expired-open'),
   ));
+  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'legacy-open'), closePayload()));
 });
 
 test('SRS-28: lokasi lama, masa depan, akurasi buruk dan lab palsu ditolak server', async () => {
