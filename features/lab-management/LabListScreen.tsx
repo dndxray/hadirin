@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState, type ComponentProps } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -21,9 +21,11 @@ type IconName = ComponentProps<typeof Ionicons>['name'];
 
 type LabManagerProps = {
   showHeader?: boolean;
+  /** Header khusus; kartu aksi akan melayang di bawahnya. */
+  header?: ReactNode;
 };
 
-export function LabManager({ showHeader = false }: LabManagerProps) {
+export function LabManager({ showHeader = false, header }: LabManagerProps) {
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();
   const canManage = profile?.role === 'aslab';
@@ -145,10 +147,17 @@ export function LabManager({ showHeader = false }: LabManagerProps) {
         contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
         showsVerticalScrollIndicator={false}
       >
-        {showHeader ? <AslabHeroHeader floatingCard={floatingActionCard} /> : null}
+        {header ? (
+          <>
+            {header}
+            <View style={styles.floatingCard}>{floatingActionCard}</View>
+          </>
+        ) : showHeader ? (
+          <AslabHeroHeader floatingCard={floatingActionCard} />
+        ) : null}
 
         <View style={styles.content}>
-          {!showHeader ? floatingActionCard : null}
+          {!showHeader && !header ? floatingActionCard : null}
 
           {status === 'loading' ? (
             <View style={styles.loading}>
@@ -328,6 +337,7 @@ function Notice({ icon, title, text, tone, actionLabel, onAction }: NoticeProps)
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#F4F7FB' },
+  floatingCard: { paddingHorizontal: 20, marginTop: -28 },
   actionCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,

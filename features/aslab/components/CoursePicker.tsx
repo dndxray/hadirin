@@ -19,12 +19,16 @@ export function CoursePicker({ value, onChange, error }: Props) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'courses'), (snap) => {
+  const unsub = onSnapshot(
+    collection(db, 'courses'),
+    (snap) => {
       const data = snap.docs.map((d) => ({ id: d.id, name: d.data().name || 'Tanpa Nama' }));
       setCourses(data);
-    });
-    return () => unsub();
-  }, []);
+    },
+    (err) => console.warn('[CoursePicker] gagal baca courses:', err.code),
+  );
+  return () => unsub();
+}, []);
 
   const selected = courses.find((c) => c.id === value);
 
