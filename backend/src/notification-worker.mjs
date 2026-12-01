@@ -3,6 +3,8 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { createHash } from 'node:crypto';
 
 const MAX_ATTEMPTS = 5;
+const RECOVERY_INTERVAL_MS = 60_000;
+const RECOVERY_OVERLAP_MS = 120_000;
 
 const VALID_TYPES = new Set([
   'session_opened',
@@ -180,7 +182,7 @@ export async function processNotificationEvent(db, eventId, options = {}) {
       attempts: 0,
       updatedAt: new Date((options.now ?? Date.now)()),
     }, { merge: true });
-    return { status: 'no_token', inboxCreated: true };
+    return { status: 'no_token', inboxCreated: true, recipientId: event.recipientId };
   }
 
   // Firebase Admin harus sudah di-initializeApp oleh pemanggil (sama seperti `db`).
@@ -283,7 +285,7 @@ export async function recoverNotificationEvents(db, options = {}) {
   const stateRef = db.collection('notificationWorkerState').doc('recovery');
   const stateSnapshot = await stateRef.get();
   const since = stateSnapshot.exists
-    ? toMillis(stateSnapshot.data().lastScannedAt)
+    ? Math.max(0, toMillis(stateSnapshot.data().lastScannedAt) - RECOVERY_OVERLAP_MS)
     : now;
   const sinceDate = new Date(since);
   const [openedSessions, updatedSessions, decisions] = await Promise.all([
@@ -338,6 +340,8 @@ export function startNotificationWorker(db, options = {}) {
   const inFlight = new Set();
   const retryTimers = new Map();
   const retryCounts = new Map();
+  const pendingEventsByRecipient = new Map();
+  let recoveryInFlight = false;
 
   const scheduleRetry = (eventId, attempts) => {
     if (stopped || attempts >= MAX_ATTEMPTS || retryTimers.has(eventId)) return;
@@ -358,6 +362,27 @@ export function startNotificationWorker(db, options = {}) {
           const attempts = Math.max(1, ...result.results.filter((item) => item.status === 'failed').map((item) => item.attempts ?? 1));
           logger.error(`[Notification worker] Pengiriman FCM gagal untuk event ${eventId}.`);
           scheduleRetry(eventId, attempts);
+        } else if (result.status === 'no_token') {
+          if (result.recipientId) {
+            const recipientEvents = pendingEventsByRecipient.get(result.recipientId) ?? new Set();
+            recipientEvents.add(eventId);
+            pendingEventsByRecipient.set(result.recipientId, recipientEvents);
+            void db.collection('users').doc(result.recipientId).get()
+              .then((snapshot) => {
+                if (snapshot.exists && snapshot.data().fcmTokens?.some(isFcmToken)) {
+                  setTimeout(() => process(eventId), 0);
+                }
+              })
+              .catch((error) => logger.error(
+                `[Notification worker] Gagal memeriksa token baru untuk penerima ${result.recipientId}:`,
+                error,
+              ));
+          }
+        } else {
+          for (const [recipientId, recipientEvents] of pendingEventsByRecipient) {
+            recipientEvents.delete(eventId);
+            if (recipientEvents.size === 0) pendingEventsByRecipient.delete(recipientId);
+          }
         }
       })
       .catch((error) => {
@@ -396,19 +421,37 @@ export function startNotificationWorker(db, options = {}) {
     }, (error) => logger.error(`[Notification worker] Listener ${collectionName} gagal:`, error));
   };
 
+  const recover = () => {
+    if (stopped || recoveryInFlight) return;
+    recoveryInFlight = true;
+    void recoverNotificationEvents(db)
+      .catch((error) => {
+        logger.error('[Notification worker] Gagal memulihkan event setelah restart:', error);
+      })
+      .finally(() => {
+        recoveryInFlight = false;
+      });
+  };
+
   const unsubscribers = [
     listen('notificationEvents', async () => {}),
     listen('sessions', (id, before, session) => publishSessionChange(db, before, { id, ...session })),
     listen('permissionRequests', (id, before, request) => publishPermissionChange(db, before, { id, ...request })),
+    listen('users', async (id, before, user) => {
+      const oldTokens = Array.isArray(before.fcmTokens) ? before.fcmTokens : [];
+      const tokens = Array.isArray(user.fcmTokens) ? user.fcmTokens.filter(isFcmToken) : [];
+      if (tokens.length === 0 || tokens.length === oldTokens.filter(isFcmToken).length) return;
+      for (const eventId of pendingEventsByRecipient.get(id) ?? []) process(eventId);
+    }),
   ];
 
-  void recoverNotificationEvents(db).catch((error) => {
-    logger.error('[Notification worker] Gagal memulihkan event setelah restart:', error);
-  });
+  recover();
+  const recoveryInterval = setInterval(recover, RECOVERY_INTERVAL_MS);
 
   return () => {
     stopped = true;
     unsubscribers.forEach((unsubscribe) => unsubscribe());
+    clearInterval(recoveryInterval);
     retryTimers.forEach(clearTimeout);
     retryTimers.clear();
   };

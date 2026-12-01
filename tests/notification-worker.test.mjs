@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { processNotificationEvent, recoverNotificationEvents } from '../backend/src/notification-worker.mjs';
+import {
+  processNotificationEvent,
+  recoverNotificationEvents,
+  startNotificationWorker,
+} from '../backend/src/notification-worker.mjs';
 
 function fakeFirestore(seed) {
   const collections = new Map(
@@ -10,6 +14,8 @@ function fakeFirestore(seed) {
     if (!collections.has(name)) collections.set(name, new Map());
     return collections.get(name);
   };
+  const listeners = new Map();
+  const documentSnapshot = (id, value) => ({ id, data: () => structuredClone(value) });
   const reference = (name, id) => ({
     id,
     collectionName: name,
@@ -25,6 +31,14 @@ function fakeFirestore(seed) {
   return {
     collection: (name) => ({
       doc: (id) => reference(name, id),
+      onSnapshot: (callback) => {
+        listeners.set(name, callback);
+        callback({
+          docs: [...dataFor(name).entries()].map(([id, value]) => documentSnapshot(id, value)),
+          docChanges: () => [],
+        });
+        return () => listeners.delete(name);
+      },
       where: (field, operator, value) => ({
         get: async () => ({
           docs: [...dataFor(name).entries()]
@@ -47,6 +61,18 @@ function fakeFirestore(seed) {
       set: (ref, value, options) => ref.set(value, options),
     }),
     documents: (name) => dataFor(name),
+    emit: (name, id, type, value) => {
+      dataFor(name).set(id, structuredClone(value));
+      const callback = listeners.get(name);
+      if (!callback) return;
+      callback({
+        docs: [...dataFor(name).entries()].map(([documentId, document]) => documentSnapshot(documentId, document)),
+        docChanges: () => [{
+          type,
+          doc: documentSnapshot(id, value),
+        }],
+      });
+    },
   };
 }
 
@@ -201,4 +227,49 @@ test('checkpoint pertama tidak memutar ulang sesi lama', async () => {
 
   assert.equal(db.documents('notificationEvents').size, 0);
   assert.equal(db.documents('notificationWorkerState').get('recovery').lastScannedAt.getTime(), 1_700_000_000_000);
+});
+
+test('pemindaian recovery berikutnya menangkap perubahan yang terjadi saat pemindaian awal', async () => {
+  const db = fakeFirestore({ sessions: {}, permissionRequests: {} });
+  const firstScan = 1_700_000_000_000;
+  await recoverNotificationEvents(db, { now: () => firstScan });
+  db.documents('sessions').set('opened_during_startup', {
+    status: 'open',
+    openedAt: new Date(firstScan + 1_000),
+    updatedAt: new Date(firstScan + 1_000),
+    createdAt: new Date(firstScan - 10_000),
+    participantIds: ['user_a'],
+    scheduledStartAt: new Date(firstScan + 1_000),
+    scheduledEndAt: new Date(firstScan + 60_000),
+  });
+
+  await recoverNotificationEvents(db, { now: () => firstScan + 60_000 });
+
+  assert.equal(db.documents('notificationEvents').size, 1);
+  assert.equal([...db.documents('notificationEvents').values()][0].type, 'session_opened');
+});
+
+test('worker mencoba ulang event tanpa token saat token FCM penerima terdaftar', async () => {
+  const db = notificationDb();
+  const sent = [];
+  const stop = startNotificationWorker(db, {
+    messaging: { send: async (message) => { sent.push(message); return 'fcm-message-a'; } },
+    logger: { error: () => {} },
+  });
+  const waitFor = async (predicate) => {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail('Timed out waiting for notification worker.');
+  };
+
+  try {
+    await waitFor(() => [...db.documents('notificationDeliveries').values()].some(item => item.status === 'no_token'));
+    db.emit('users', 'user_a', 'modified', { fcmTokens: ['f'.repeat(120)] });
+    await waitFor(() => [...db.documents('notificationDeliveries').values()].some(item => item.status === 'accepted'));
+    assert.equal(sent.length, 1);
+  } finally {
+    stop();
+  }
 });
