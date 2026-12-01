@@ -51,7 +51,7 @@ export default function LoginScreen() {
       setDummyUser(p.role === 'praktikan' ? 'praktikan' : 'asisten');
 
       if (p.role === 'aslab') {
-        router.replace('/labs');
+        router.replace('/dashboard');
       } else if (
         (p.role === 'asprak' || p.role === 'asisten') &&
         p.approvalStatus === 'pending'

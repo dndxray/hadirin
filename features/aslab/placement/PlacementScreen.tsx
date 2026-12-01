@@ -27,7 +27,7 @@ import type {
 } from '@/types/lab-assignment';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 import { useLabs } from '../../lab-management/use-labs';
-import { AslabHeroHeader } from '../components/AslabHeroHeader';
+import { AslabPageHeader } from '../components/AslabPageHeader';
 import { CoursePicker } from '../components/CoursePicker';
 import { MovePlacementModal } from './MovePlacementModal';
 import {
@@ -249,11 +249,11 @@ export function PlacementScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
         showsVerticalScrollIndicator={false}
       >
-        <AslabHeroHeader floatingCard={floatingActionCard} />
+        <AslabPageHeader title="Penempatan" subtitle="Atur lab praktikan dan asprak" />
+        <View style={{ paddingHorizontal: 20, marginTop: -28 }}>{floatingActionCard}</View>
 
         <View style={styles.content}>
           <View style={styles.filterCard}>
-            <Text style={styles.filterLabel}>Mata Kuliah</Text>
             <CoursePicker value={courseId} onChange={setCourseId} />
 
             <Text style={[styles.filterLabel, { marginTop: 8 }]}>Peran</Text>

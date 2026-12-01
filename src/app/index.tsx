@@ -7,7 +7,7 @@ export default function Index() {
   if (!profile) return <Redirect href="/login" />;
 
   if (profile.role === 'aslab') {
-    return <Redirect href="/labs" />;
+    return <Redirect href={'/dashboard' as any} />;
   }
 
   if (

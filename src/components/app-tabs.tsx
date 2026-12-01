@@ -40,17 +40,20 @@ export default function AppTabs() {
         <CustomTabList isAslab={isAslab} isAsisten={isAsisten}>
           {isAslab ? (
             <>
-              <TabTrigger name="labs" href="/labs" asChild>
-                <TabButton icon="business" label="Lab" />
-              </TabTrigger>
-              <TabTrigger name="distribusi" href="/distribusi" asChild>
-                <TabButton icon="people" label="Penempatan" />
+              <TabTrigger name="dashboard" href={'/dashboard' as any} asChild>
+                <TabButton icon="home" label="Home" />
               </TabTrigger>
               <TabTrigger name="akun" href="/akun" asChild>
                 <TabButton icon="person" label="Akun" />
               </TabTrigger>
+
+              <TabTrigger name="jadwal-lab" href={'/jadwal-lab' as any} style={styles.hidden} />
+              <TabTrigger name="labs" href="/labs" style={styles.hidden} />
+              <TabTrigger name="distribusi" href="/distribusi" style={styles.hidden} />
+              <TabTrigger name="keuangan" href={'/keuangan' as any} style={styles.hidden} />
             </>
           ) : (
+            // ... (bagian else untuk asisten/praktikan biarin aja)
             <>
               <TabTrigger name="home" href="/home" asChild>
                 <TabButton icon="home" label="Home" />
@@ -117,9 +120,8 @@ export function CustomTabList({
   const pathname = usePathname();
   const showTabs =
     pathname === '/home' ||
-    pathname === '/profil' ||
-    pathname === '/labs' ||
-    pathname === '/distribusi' ||
+    pathname === '/dashboard' || 
+    pathname === '/profil' || 
     pathname === '/akun';
 
   const roleText = isAslab ? 'Aslab' : isAsisten ? 'Asisten' : 'Praktikan';
