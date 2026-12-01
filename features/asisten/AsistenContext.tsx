@@ -8,17 +8,13 @@ import {
   useState,
 } from 'react';
 import { useAuth } from '../../src/context/auth-context';
-import { notifyUsers } from '../../src/services/notification-service';
 import { Assistant, Attendance, isSessionOpen, isSessionUpcoming, Session } from './types';
 
 import {
   createSession as createSessionService,
-  deleteSession as deleteSessionService,
-  processPendingPermissionAi,
   SessionInput,
   setSessionStatus,
   subscribeAssistantSessions,
-  subscribePendingPermissionAiAutoProcessor,
   updateSession as updateSessionService,
 } from '../../src/services/assistant-service';
 
@@ -26,7 +22,6 @@ type Action =
   | { type: 'SET_SESSIONS'; sessions: Session[] }
   | { type: 'CREATE_SESSION'; session: Session }
   | { type: 'UPDATE_SESSION'; id: string; input: Partial<SessionInput> }
-  | { type: 'DELETE_SESSION'; id: string }
   | { type: 'OPEN_SESSION'; id: string }
   | { type: 'CLOSE_SESSION'; id: string };
 
@@ -67,12 +62,6 @@ function asistenReducer(state: State, action: Action): State {
         ),
       };
     }
-    case 'DELETE_SESSION': {
-      return {
-        ...state,
-        sessions: state.sessions.filter((s) => s.id !== action.id),
-      };
-    }
     case 'OPEN_SESSION': {
       const target = state.sessions.find((s) => s.id === action.id);
       if (!target || !isSessionUpcoming(target.status)) {
@@ -109,7 +98,6 @@ interface AsistenContextValue {
   getAttendances: (sessionId: string) => Attendance[];
   createSession: (input: SessionInput) => Promise<string>;
   updateSession: (sessionId: string, input: Partial<SessionInput>) => Promise<void>;
-  deleteSession: (sessionId: string) => Promise<void>;
   openSession: (id: string) => Promise<void>;
   closeSession: (id: string) => Promise<void>;
   loading: boolean;
@@ -117,12 +105,6 @@ interface AsistenContextValue {
 }
 
 const AsistenContext = createContext<AsistenContextValue | undefined>(undefined);
-
-// Field yang dianggap "jadwal berubah" dan perlu diberitahukan ke praktikan.
-// `date` (objek Date) sengaja tidak dibandingkan langsung karena selalu
-// berbeda dari string tanggal di state; perubahan tanggal sudah tercermin di
-// `dateLabel`. `labId` ikut karena lokasi presensi berpindah.
-const SCHEDULE_FIELDS = ['dateLabel', 'startTime', 'endTime', 'timeRange', 'room', 'labId', 'radiusM'] as const;
 
 export function AsistenProvider({ children }: { children: ReactNode }) {
   const { profile, loading: authLoading } = useAuth();
@@ -148,6 +130,7 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
     }
 
     const unsubscribe = subscribeAssistantSessions(
+      assistant.id,
       (firestoreSessions) => {
         dispatch({ type: 'SET_SESSIONS', sessions: firestoreSessions });
         setLoading(false);
@@ -160,16 +143,7 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
     );
 
     return () => unsubscribe();
-  }, [authLoading, isAsisten]);
-
-  // SRS-14: classify pending/failed permission reasons as soon as an assistant is
-  // signed in, without blocking the practitioner submission flow.
-  useEffect(() => {
-    if (!isAsisten) return;
-    void processPendingPermissionAi();
-    const unsubscribe = subscribePendingPermissionAiAutoProcessor();
-    return () => unsubscribe();
-  }, [isAsisten]);
+  }, [authLoading, isAsisten, assistant.id]);
 
   const sortedSessions = useMemo(() => {
     return [...state.sessions].sort((a, b) => {
@@ -193,6 +167,7 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
       id: newId,
       courseName: input.courseName,
       courseCode: input.courseCode || '',
+      courseId: input.courseId || '',
       kelas: input.className,
       className: input.className,
       date: typeof input.date === 'string' ? input.date : (input.dateLabel ?? ''),
@@ -218,44 +193,15 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
     sessionId: string,
     input: Partial<SessionInput>
   ): Promise<void> => {
-    const before = state.sessions.find((s) => s.id === sessionId);
     await updateSessionService(sessionId, input);
     dispatch({ type: 'UPDATE_SESSION', id: sessionId, input });
-    setError(null);
-
-    const scheduleChanged = SCHEDULE_FIELDS.some(
-      (k) => k in input && (input as any)[k] !== (before as any)?.[k]
-    );
-    if (scheduleChanged && before?.participantIds?.length) {
-      void notifyUsers(before.participantIds, {
-        type: 'jadwal_berubah',
-        title: 'Jadwal berubah',
-        body: `Jadwal ${before.courseName} (${before.className ?? before.kelas}) diperbarui.`,
-        sessionId,
-      }).catch(() => {});
-    }
-  };
-
-  const deleteSession = async (sessionId: string): Promise<void> => {
-    await deleteSessionService(sessionId);
-    dispatch({ type: 'DELETE_SESSION', id: sessionId });
     setError(null);
   };
 
   const openSession = async (id: string): Promise<void> => {
-    const target = state.sessions.find((s) => s.id === id);
     await setSessionStatus(id, 'open');
     dispatch({ type: 'OPEN_SESSION', id });
     setError(null);
-
-    if (target?.participantIds?.length) {
-      void notifyUsers(target.participantIds, {
-        type: 'sesi_dibuka',
-        title: 'Sesi dibuka',
-        body: `Presensi ${target.courseName} (${target.className ?? target.kelas}) sudah bisa dilakukan.`,
-        sessionId: id,
-      }).catch(() => {});
-    }
   };
 
   const closeSession = async (id: string): Promise<void> => {
@@ -271,7 +217,6 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
     getAttendances,
     createSession,
     updateSession,
-    deleteSession,
     openSession,
     closeSession,
     loading: isAsisten ? (authLoading || loading) : false,

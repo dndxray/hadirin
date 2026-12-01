@@ -148,7 +148,7 @@ export default function AttendanceScreen() {
 
 function SelectedSession({ session }: { session: CloudSession }) {
   const { checkIn, records, permissions, sessionState, attendanceState, permissionState, retry } = useAttendance();
-  const labState = useSessionLab(session.labId);
+  const labState = useSessionLab(session.labId, session.labSnapshot);
   const insets = useSafeAreaInsets();
   const [position, setPosition] = useState<DevicePosition | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);

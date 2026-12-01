@@ -1,10 +1,16 @@
 import type { PracticeSession } from './attendance';
+import type { Lab } from './lab';
 
 export type CloudSession = PracticeSession & {
   participantIds: string[];
+  courseId?: string;
   labId?: string;
   radiusM?: number;
   attendanceRadiusMeters?: number;
+  graceMinutes?: number;
+  scheduledStartAt?: number | { toMillis(): number };
+  scheduledEndAt?: number | { toMillis(): number };
+  labSnapshot?: Lab;
   qrToken?: string;
 };
 export type SessionSummary = Pick<PracticeSession, 'courseName' | 'className' | 'dateLabel' | 'timeRange' | 'room' | 'assistantName'>;

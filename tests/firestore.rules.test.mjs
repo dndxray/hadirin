@@ -1,20 +1,49 @@
+import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import * as firestore from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
-import assert from 'node:assert/strict';
 import { loadTypescript } from './helpers/load-typescript.mjs';
-import * as firestore from 'firebase/firestore';
 firestore.setLogLevel('silent'); // Permission-denied cases are asserted, not application failures.
-import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 let env;
+const MIN = 60000;
+const HOUR = 60 * MIN;
 const session = { courseName: 'PPK', className: 'A', dateLabel: '12 November 2026', timeRange: '13.00–15.00 WIB', room: 'Lab', assistantName: 'Fadhil' };
-const lab = { name: 'Lab Uji', latitude: -7.05, longitude: 110.44, radiusMeters: 100 };
+const lab = { name: 'Lab Uji', latitude: -7.05, longitude: 110.44, radiusMeters: 100, courseId: 'ppk', graceMinutes: 15 };
+const ts = (offsetMs) => firestore.Timestamp.fromMillis(Date.now() + offsetMs);
 const evidence = () => ({ method: 'location', position: { latitude: lab.latitude, longitude: lab.longitude, accuracy: 5, timestamp: Date.now() } });
 const attendance = (uid = 'caesar', sessionId = 'open') => ({ sessionId, practitionerId: uid, checkedInAt: serverTimestamp(), session,
   labId: 'lab-a', method: 'location', location: { point: new firestore.GeoPoint(lab.latitude, lab.longitude), accuracy: 5, observedAt: firestore.Timestamp.now() } });
 const permission = (uid = 'caesar', sessionId = 'open') => ({ sessionId, practitionerId: uid, createdAt: serverTimestamp(), session, reason: 'Saya sedang sakit dan perlu beristirahat.', status: 'pending', ai: { status: 'pending' } });
 const db = (uid = 'caesar') => env.authenticatedContext(uid).firestore();
+
+// Dokumen sesi seperti yang dibuat/diubah service Asprak.
+const sessionDoc = (status, startOffset, endOffset, extra = {}) => ({
+  ...session, courseId: 'ppk', classId: 'a', status, assistantId: 'assistant',
+  participantIds: ['caesar', 'other'], labId: 'lab-a', qrToken: '0123456789abcdef',
+  scheduledStartAt: ts(startOffset), scheduledEndAt: ts(endOffset), ...extra,
+});
+const newSession = (extra = {}) => ({
+  courseName: 'Basis Data Lanjut', courseCode: 'IF1', courseId: 'ppk', classId: 'a', className: 'TI-3B',
+  dateLabel: 'Jumat, 20 November 2026', timeRange: '08.00–10.00 WIB', room: 'Lab Uji', description: '',
+  assistantName: 'Fadhil', assistantId: 'assistant', status: 'upcoming', participantIds: [],
+  date: ts(24 * HOUR), dateTimestamp: ts(24 * HOUR), startTime: '08:00', endTime: '10:00',
+  opensAt: ts(24 * HOUR), closesAt: ts(26 * HOUR), scheduledStartAt: ts(24 * HOUR), scheduledEndAt: ts(26 * HOUR),
+  qrToken: 'abcdefghij0123456789', labId: 'lab-a', createdAt: serverTimestamp(), ...extra,
+});
+const openPayload = (extra = {}) => ({
+  status: 'open',
+  participantIds: ['caesar', 'other'],
+  participantSnapshots: [{ uid: 'caesar', name: 'Caesar', nim: '1' }, { uid: 'other', name: 'Other', nim: '2' }],
+  openedAt: serverTimestamp(), openedByUid: 'assistant',
+  attendanceRadiusMeters: lab.radiusMeters, graceMinutes: lab.graceMinutes,
+  labSnapshot: { id: 'lab-a', courseId: 'ppk', name: lab.name, latitude: lab.latitude, longitude: lab.longitude, radiusMeters: lab.radiusMeters, graceMinutes: lab.graceMinutes },
+  updatedAt: serverTimestamp(), ...extra,
+});
+const closePayload = (uid = 'assistant') => ({ status: 'closed', closedAt: serverTimestamp(), closedByUid: uid, updatedAt: serverTimestamp() });
+
 function service(store, uid = 'caesar', source = 'src/services/practitioner-service.ts') {
   return loadTypescript(source, { '@/lib/firebase': { db: store, auth: { currentUser: { uid } } }, 'firebase/firestore': firestore });
 }
@@ -26,15 +55,41 @@ beforeEach(async () => {
   await env.withSecurityRulesDisabled(async (context) => {
     const store = context.firestore();
     await setDoc(doc(store, 'labs', 'lab-a'), lab);
-    await Promise.all(['caesar', 'other', 'outsider', 'assistant'].map((uid) => setDoc(doc(store, 'users', uid), { role: uid === 'assistant' ? 'asisten' : 'praktikan' })));
-    await Promise.all(['open', 'upcoming', 'closed'].map((status) => setDoc(doc(store, 'sessions', status), {
-      ...session, status, participantIds: ['caesar', 'other'], labId: 'lab-a', qrToken: '0123456789abcdef',
-    })));
+    await setDoc(doc(store, 'labs', 'lab-b'), { ...lab, name: 'Lab Lain' });
+    await Promise.all(['caesar', 'other', 'outsider'].map((uid) => setDoc(doc(store, 'users', uid), { role: 'praktikan' })));
+    await Promise.all(['assistant', 'moved-asprak'].map((uid) => setDoc(doc(store, 'users', uid), { role: 'asisten', approvalStatus: 'approved' })));
+    await setDoc(doc(store, 'users', 'aslab-ppk'), { role: 'aslab' });
+    await setDoc(doc(store, 'users', 'aslab-other'), { role: 'aslab' });
+    await setDoc(doc(store, 'aslabScopes', 'ppk_aslab-ppk'), { uid: 'aslab-ppk', courseId: 'ppk' });
+    await setDoc(doc(store, 'aslabScopes', 'basdat_aslab-other'), { uid: 'aslab-other', courseId: 'basdat' });
+    // Penempatan Asprak "assistant" di lab-a (ID: courseId_role_uid)
+    await setDoc(doc(store, 'labAssignments', 'ppk_asprak_assistant'), { uid: 'assistant', role: 'asprak', courseId: 'ppk', labId: 'lab-a' });
+    await setDoc(doc(store, 'sessions', 'open'), sessionDoc('open', -HOUR, HOUR));
+    await setDoc(doc(store, 'sessions', 'upcoming'), sessionDoc('upcoming', HOUR, 3 * HOUR));
+    await setDoc(doc(store, 'sessions', 'closed'), sessionDoc('closed', -3 * HOUR, -HOUR));
+    // Sesi yang sudah masuk jam mulai tapi belum dibuka
+    await setDoc(doc(store, 'sessions', 'ready'), sessionDoc('upcoming', -10 * MIN, 50 * MIN, { participantIds: [] }));
+    // Sesi "open" yang jam selesainya sudah lewat
+    await setDoc(doc(store, 'sessions', 'expired-open'), sessionDoc('open', -2 * HOUR, -10 * MIN));
   });
 });
 after(async () => { await env?.cleanup(); });
 
 const enrollment = (uid = 'assistant') => service(db(uid), uid, 'src/services/enrollment-service.ts');
+
+// Data dua sesi: satu milik "assistant", satu milik "moved-asprak" (dipakai SRS-61).
+async function seedOwnership() {
+  await env.withSecurityRulesDisabled(async (context) => {
+    const store = context.firestore();
+    await setDoc(doc(store, 'sessions', 'owned-open'), sessionDoc('open', -HOUR, HOUR, { participantIds: ['caesar'] }));
+    await setDoc(doc(store, 'sessions', 'foreign-open'), sessionDoc('open', -HOUR, HOUR, { assistantId: 'moved-asprak', participantIds: ['caesar'] }));
+    await setDoc(doc(store, 'attendance', 'owned-open_caesar'), attendance('caesar', 'owned-open'));
+    await setDoc(doc(store, 'attendance', 'foreign-open_caesar'), attendance('caesar', 'foreign-open'));
+    await setDoc(doc(store, 'permissionRequests', 'owned-open_caesar'), permission('caesar', 'owned-open'));
+    await setDoc(doc(store, 'permissionRequests', 'foreign-open_caesar'), permission('caesar', 'foreign-open'));
+    await setDoc(doc(store, 'fineBills', 'existing-bill'), { practitionerId: 'caesar', amountIdr: 10000, sessionId: 'owned-open', courseId: 'ppk' });
+  });
+}
 
 test('SRS-28: rules menolak presensi tanpa lokasi dan menghitung radius sendiri', async () => {
   const store = db();
@@ -60,7 +115,10 @@ test('SRS-28: lokasi lama, masa depan, akurasi buruk dan lab palsu ditolak serve
 });
 
 test('SRS-28: radius sesi lebih kecil ditegakkan service dan rules', async () => {
-  await updateDoc(doc(db('assistant'), 'sessions', 'open'), { attendanceRadiusMeters: 20 });
+  // Radius sesi disalin saat sesi dibuka; Asprak tidak bisa mengubahnya lewat client.
+  await env.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'sessions', 'open'), { attendanceRadiusMeters: 20 });
+  });
   const position = { ...evidence().position, latitude: lab.latitude + 0.0003 };
   await assert.rejects(service(db()).recordParticipation('open', undefined, { method: 'location', position }), /luar radius/);
   await assertFails(setDoc(doc(db(), 'attendance', 'open_caesar'), {
@@ -70,7 +128,9 @@ test('SRS-28: radius sesi lebih kecil ditegakkan service dan rules', async () =>
 
 test('SRS-28: lab belum dikonfigurasi dan bukti lokasi hilang tidak boleh fallback dummy', async () => {
   await assert.rejects(service(db()).recordParticipation('open'), /Lokasi perangkat/);
-  await updateDoc(doc(db('assistant'), 'sessions', 'open'), { labId: 'missing-lab' });
+  await env.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'sessions', 'open'), { labId: 'missing-lab' });
+  });
   await assert.rejects(service(db()).recordParticipation('open', undefined, evidence()), /tidak ditemukan/);
   await assertFails(setDoc(doc(db(), 'attendance', 'open_caesar'), attendance()));
 });
@@ -123,47 +183,17 @@ test('rules menolak NIM angka, perubahan NIM tersimpan, serta perubahan profil o
   await assertFails(updateDoc(own, { role: 'asisten' }));
 });
 
-test('asisten menambah peserta dari NIM ke UID pada sesi lama, lalu praktikan bisa presensi', async () => {
-  await env.withSecurityRulesDisabled(async (context) => {
-    await updateDoc(doc(context.firestore(), 'users', 'caesar'), { nim: '24060124120051', name: 'Caesar' });
-    await setDoc(doc(context.firestore(), 'sessions', 'legacy-nim'), { ...session, status: 'open', labId: 'lab-a' });
-  });
-  const api = enrollment();
-  assert.equal((await api.findPractitionerByNim('24060124120051')).uid, 'caesar');
-  assert.equal((await api.enrollPractitionerByNim('legacy-nim', '24060124120051', 'caesar')).alreadyEnrolled, false);
-  assert.equal((await api.enrollPractitionerByNim('legacy-nim', '24060124120051', 'caesar')).alreadyEnrolled, true);
-  assert.deepEqual((await getDoc(doc(db(), 'sessions', 'legacy-nim'))).data().participantIds, ['caesar']);
-  await assertSucceeds(service(db()).recordParticipation('legacy-nim', undefined, evidence()));
-});
+// Alur tambah peserta lewat NIM dipensiunkan (Sprint 4: peserta dari penempatan Aslab,
+// disalin saat sesi dibuka). Hapus tiga test ini kalau enrollment-service sudah dihapus.
+test('asisten menambah peserta dari NIM ke UID pada sesi lama', { skip: 'Sprint 4: peserta berasal dari penempatan, bukan input NIM Asprak' }, async () => {});
+test('pencarian NIM ganda dan NIM tidak terdaftar tidak memilih akun secara diam-diam', { skip: 'Sprint 4: pencarian NIM oleh Asprak dihapus' }, async () => {});
+test('pendaftaran dua NIM bersamaan tidak menimpa peserta sebelumnya', { skip: 'Sprint 4: pendaftaran NIM oleh Asprak dihapus' }, async () => {});
 
-test('pencarian NIM ganda dan NIM tidak terdaftar tidak memilih akun secara diam-diam', async () => {
-  await env.withSecurityRulesDisabled(async (context) => {
-    await Promise.all(['caesar', 'other'].map((uid) => updateDoc(doc(context.firestore(), 'users', uid), { nim: '24060124120051' })));
-  });
-  await assert.rejects(enrollment().findPractitionerByNim('24060124120051'), /beberapa akun/);
-  await assert.rejects(enrollment().findPractitionerByNim('00000000000000'), /belum ditemukan/);
-});
-
-test('praktikan tidak dapat mencari direktori NIM atau mendaftarkan dirinya ke sesi', async () => {
-  await env.withSecurityRulesDisabled(async (context) => {
-    await updateDoc(doc(context.firestore(), 'users', 'caesar'), { nim: '24060124120051' });
-  });
-  await assert.rejects(enrollment('caesar').findPractitionerByNim('24060124120051'));
-  await assertFails(updateDoc(doc(db(), 'sessions', 'open'), { participantIds: ['caesar'] }));
-});
-
-test('pendaftaran dua NIM bersamaan tidak menimpa peserta sebelumnya', async () => {
-  await env.withSecurityRulesDisabled(async (context) => {
-    await updateDoc(doc(context.firestore(), 'users', 'caesar'), { nim: '24060124120051' });
-    await updateDoc(doc(context.firestore(), 'users', 'other'), { nim: '98765432109876' });
-    await setDoc(doc(context.firestore(), 'sessions', 'legacy-nim'), { ...session, status: 'open' });
-  });
-  const api = enrollment();
-  await Promise.all([
-    api.enrollPractitionerByNim('legacy-nim', '24060124120051', 'caesar'),
-    api.enrollPractitionerByNim('legacy-nim', '98765432109876', 'other'),
-  ]);
-  assert.deepEqual((await getDoc(doc(db(), 'sessions', 'legacy-nim'))).data().participantIds.sort(), ['caesar', 'other']);
+test('praktikan dan Asprak tidak dapat mengubah daftar peserta sesi lewat client', async () => {
+  await assertFails(updateDoc(doc(db(), 'sessions', 'open'), { participantIds: ['caesar', 'outsider'] }));
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), {
+    participantIds: ['caesar', 'outsider'], updatedAt: serverTimestamp(), updatedByUid: 'assistant',
+  }));
 });
 
 test('sesi lama tanpa participantIds tidak muncul, query peserta tetap sah', async () => {
@@ -256,7 +286,7 @@ test('praktikan tidak dapat mengubah keputusan, AI, alasan, maupun sesi', async 
   for (const change of [{ status: 'approved' }, { ai: { status: 'success', category: 'sakit' } }, { reason: 'alasan diganti sendiri' }]) await assertFails(updateDoc(doc(db(), 'permissionRequests', 'open_caesar'), change));
   await assertFails(updateDoc(doc(db(), 'sessions', 'open'), { status: 'closed' }));
 });
-test('keputusan dan klasifikasi dari asisten tersinkron ke listener praktikan', async () => {
+test('keputusan dan klasifikasi dari Asprak penanggung jawab tersinkron ke listener praktikan', async () => {
   await setDoc(doc(db(), 'permissionRequests', 'open_caesar'), permission());
   const ref = doc(db(), 'permissionRequests', 'open_caesar');
   let unsubscribe;
@@ -269,104 +299,234 @@ test('keputusan dan klasifikasi dari asisten tersinkron ke listener praktikan', 
   try {
     const assistantRef = doc(db('assistant'), 'permissionRequests', 'open_caesar');
     await assertSucceeds(updateDoc(assistantRef, { ai: { status: 'success', category: 'sakit' } }));
-    await assertSucceeds(updateDoc(assistantRef, { status: 'approved', decidedBy: 'assistant', decidedAt: serverTimestamp(), decisionNote: 'Silakan beristirahat.' }));
+    await assertSucceeds(updateDoc(assistantRef, {
+      status: 'approved', decidedBy: 'assistant', decidedByUid: 'assistant',
+      decidedAt: serverTimestamp(), decisionNote: 'Silakan beristirahat.',
+    }));
     assert.equal((await changed).ai.category, 'sakit');
   } finally { unsubscribe?.(); }
 });
-test('asisten dapat membuka dan menutup sesi; praktikan dilarang mengubah status (SRS-03 & SRS-15)', async () => {
-  const sessionUpcoming = doc(db('assistant'), 'sessions', 'upcoming');
-  await assertSucceeds(updateDoc(sessionUpcoming, { status: 'open' }));
-  const dataOpened = (await getDoc(sessionUpcoming)).data();
-  assert.equal(dataOpened.status, 'open');
-
-  await assertSucceeds(updateDoc(sessionUpcoming, { status: 'closed' }));
-  const dataClosed = (await getDoc(sessionUpcoming)).data();
-  assert.equal(dataClosed.status, 'closed');
-
-  // Praktikan mencoba mengubah status sesi ditolak
-  await assertFails(updateDoc(doc(db('caesar'), 'sessions', 'open'), { status: 'closed' }));
+test('keputusan izin menolak decidedByUid palsu dan key di luar daftar', async () => {
+  await setDoc(doc(db(), 'permissionRequests', 'open_caesar'), permission());
+  const ref = doc(db('assistant'), 'permissionRequests', 'open_caesar');
+  const decision = { status: 'approved', decidedBy: 'assistant', decidedAt: serverTimestamp(), decisionNote: 'ok' };
+  await assertFails(updateDoc(ref, { ...decision, decidedByUid: 'moved-asprak' }));
+  await assertFails(updateDoc(ref, { ...decision, decidedByUid: 'assistant', reason: 'diubah' }));
+  await assertSucceeds(updateDoc(ref, { ...decision, decidedByUid: 'assistant' }));
+  // Sudah diputuskan: tidak bisa diputuskan ulang
+  await assertFails(updateDoc(ref, { ...decision, status: 'rejected', decidedByUid: 'assistant' }));
 });
-test('asisten dapat memantau daftar kehadiran per sesi (SRS-04)', async () => {
-  await setDoc(doc(db(), 'attendance', 'open_caesar'), attendance('caesar', 'open'));
-  await setDoc(doc(db('other'), 'attendance', 'open_other'), attendance('other', 'open'));
 
-  const assistantAttendance = await assertSucceeds(
-    getDocs(query(collection(db('assistant'), 'attendance'), where('sessionId', '==', 'open')))
-  );
-  assert.equal(assistantAttendance.size, 2);
+// ---------- SRS-55: operasional sesi Asprak ----------
+
+test('SRS-55: Asprak membuat sesi hanya di lab penempatan, upcoming, tanpa peserta', async () => {
+  const store = db('assistant');
+  await assertSucceeds(setDoc(doc(store, 'sessions', 'session_new'), newSession()));
+  // Praktikan dilarang membuat sesi
+  await assertFails(setDoc(doc(db('caesar'), 'sessions', 'illegal'), newSession({ assistantId: 'caesar' })));
+  // Peserta tidak boleh diisi saat dibuat
+  await assertFails(setDoc(doc(store, 'sessions', 'with-participants'), newSession({ participantIds: ['caesar'] })));
+  // Atas nama Asprak lain
+  await assertFails(setDoc(doc(store, 'sessions', 'as-other'), newSession({ assistantId: 'moved-asprak' })));
+  // Lab di luar penempatan (lab-b) dan lab dari mata kuliah lain
+  await assertFails(setDoc(doc(store, 'sessions', 'wrong-lab'), newSession({ labId: 'lab-b' })));
+  await assertFails(setDoc(doc(store, 'sessions', 'wrong-course'), newSession({ courseId: 'basdat' })));
+  // Langsung dibuat sebagai "open", jadwal di masa lalu, token tidak valid
+  await assertFails(setDoc(doc(store, 'sessions', 'born-open'), newSession({ status: 'open' })));
+  await assertFails(setDoc(doc(store, 'sessions', 'past'), newSession({ scheduledStartAt: ts(-HOUR) })));
+  await assertFails(setDoc(doc(store, 'sessions', 'bad-token'), newSession({ qrToken: 'pendek' })));
+  // Asprak lain yang tidak punya penempatan
+  await assertFails(setDoc(doc(db('moved-asprak'), 'sessions', 'no-placement'), newSession({ assistantId: 'moved-asprak' })));
 });
-test('asisten dapat menambah, mengubah, dan menghapus sesi (SRS-13 & SRS-15)', async () => {
-  const assistantStore = db('assistant');
-  const newSessionRef = doc(assistantStore, 'sessions', 'session_new');
-  
-  // Create
-  await assertSucceeds(setDoc(newSessionRef, {
-    courseName: 'Basis Data Lanjut',
-    className: 'TI-3B',
-    dateLabel: 'Jumat, 20 November 2026',
-    timeRange: '08.00–10.00 WIB',
-    room: 'Lab Basis Data',
-    assistantName: 'Fadhil',
-    status: 'upcoming',
-    participantIds: ['caesar'],
+
+test('SRS-55: Asprak mengubah jadwal hanya pada sesi upcoming miliknya', async () => {
+  const edit = (extra = {}) => ({ room: 'Lab Multimedia', updatedAt: serverTimestamp(), updatedByUid: 'assistant', ...extra });
+  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit()));
+  assert.equal((await getDoc(doc(db('assistant'), 'sessions', 'upcoming'))).data().room, 'Lab Multimedia');
+  // Sesi yang sudah dibuka atau ditutup tidak bisa diubah
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'open'), edit()));
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'closed'), edit()));
+  // Bukan penanggung jawab
+  await assertFails(updateDoc(doc(db('moved-asprak'), 'sessions', 'upcoming'), edit({ updatedByUid: 'moved-asprak' })));
+  // Praktikan
+  await assertFails(updateDoc(doc(db('caesar'), 'sessions', 'upcoming'), edit({ updatedByUid: 'caesar' })));
+  // Field yang tidak boleh diubah
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit({ assistantId: 'moved-asprak' })));
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit({ qrToken: 'abcdefghij0123456789' })));
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit({ attendanceRadiusMeters: 900 })));
+  // Memindahkan sesi ke lab di luar penempatan
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit({ labId: 'lab-b' })));
+});
+
+test('SRS-55: sesi hanya dapat dihapus Asprak penanggung jawab selama upcoming', async () => {
+  await assertFails(deleteDoc(doc(db('caesar'), 'sessions', 'upcoming')));
+  await assertFails(deleteDoc(doc(db('moved-asprak'), 'sessions', 'upcoming')));
+  await assertFails(deleteDoc(doc(db('assistant'), 'sessions', 'open')));
+  await assertSucceeds(deleteDoc(doc(db('assistant'), 'sessions', 'upcoming')));
+  assert.equal((await getDoc(doc(db('assistant'), 'sessions', 'upcoming'))).exists(), false);
+});
+
+test('SRS-55: buka sesi menyalin radius/grace dari lab dan hanya pada jam terjadwal', async () => {
+  const ref = (uid = 'assistant', id = 'ready') => doc(db(uid), 'sessions', id);
+  // Praktikan dan Asprak non-penanggung-jawab ditolak
+  await assertFails(updateDoc(ref('caesar'), openPayload({ openedByUid: 'caesar' })));
+  await assertFails(updateDoc(ref('moved-asprak'), openPayload({ openedByUid: 'moved-asprak' })));
+  // Radius/grace tidak boleh dikarang, key tambahan ditolak, snapshot harus sepadan
+  await assertFails(updateDoc(ref(), openPayload({ attendanceRadiusMeters: 500 })));
+  await assertFails(updateDoc(ref(), openPayload({ graceMinutes: 120 })));
+  await assertFails(updateDoc(ref(), openPayload({ qrToken: 'abcdefghij0123456789' })));
+  await assertFails(updateDoc(ref(), openPayload({ participantSnapshots: [] })));
+  await assertFails(updateDoc(ref(), openPayload({ openedByUid: 'moved-asprak' })));
+  // Sebelum jam mulai (sesi "upcoming" mulai +1 jam) ditolak
+  await assertFails(updateDoc(ref('assistant', 'upcoming'), openPayload()));
+  // Setelah jam selesai (sesi "closed" sudah lewat) ditolak
+  await assertFails(updateDoc(ref('assistant', 'closed'), openPayload()));
+  // Pada jam terjadwal dan oleh penanggung jawab yang ditempatkan: sah
+  await assertSucceeds(updateDoc(ref(), openPayload()));
+  const opened = (await getDoc(ref())).data();
+  assert.equal(opened.status, 'open');
+  assert.equal(opened.attendanceRadiusMeters, lab.radiusMeters);
+  assert.deepEqual(opened.participantIds, ['caesar', 'other']);
+});
+
+test('SRS-55: Asprak yang sudah tidak ditempatkan di lab tidak bisa membuka sesi', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'labAssignments', 'ppk_asprak_assistant'), { labId: 'lab-b' });
+  });
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'ready'), openPayload()));
+});
+
+test('SRS-55: tutup sesi hanya oleh penanggung jawab dan hanya selama berjalan', async () => {
+  await assertFails(updateDoc(doc(db('caesar'), 'sessions', 'open'), closePayload('caesar')));
+  await assertFails(updateDoc(doc(db('moved-asprak'), 'sessions', 'open'), closePayload('moved-asprak')));
+  // closedByUid palsu
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'open'), closePayload('moved-asprak')));
+  // Hanya status tanpa jejak penutup ditolak selagi sesi masih berjalan
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'open'), { status: 'closed' }));
+  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'open'), closePayload()));
+  assert.equal((await getDoc(doc(db('assistant'), 'sessions', 'open'))).data().closedByUid, 'assistant');
+  // Sesi yang sudah ditutup tidak bisa "ditutup" lagi
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'closed'), closePayload()));
+});
+
+test('SRS-55: sinkron status setelah jam selesai hanya mengubah status', async () => {
+  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'expired-open'), { status: 'closed' }));
+  // Sesi yang jam selesainya belum lewat tidak bisa ditutup tanpa jejak penutup
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'open'), { status: 'closed' }));
+  // Bukan penanggung jawab
+  await env.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'sessions', 'expired-open'), { status: 'open' });
+  });
+  await assertFails(updateDoc(doc(db('moved-asprak'), 'sessions', 'expired-open'), { status: 'closed' }));
+});
+
+test('SRS-31: sesi lama tanpa token boleh diberi token satu kali; token valid tidak bisa diputar', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'sessions', 'legacy-token'),
+      (() => { const { qrToken, ...rest } = sessionDoc('upcoming', HOUR, 3 * HOUR); return rest; })());
+  });
+  const ref = doc(db('assistant'), 'sessions', 'legacy-token');
+  await assertFails(updateDoc(doc(db('moved-asprak'), 'sessions', 'legacy-token'), { qrToken: 'abcdefghij0123456789' }));
+  await assertFails(updateDoc(ref, { qrToken: 'pendek' }));
+  await assertSucceeds(updateDoc(ref, { qrToken: 'abcdefghij0123456789' }));
+  await assertFails(updateDoc(ref, { qrToken: 'zzzzzzzzzz9999999999' }));
+});
+
+// ---------- SRS-61: pembatasan hak Asprak ----------
+
+test('SRS-61: Asprak hanya membaca sesi miliknya; query harus difilter assistantId', async () => {
+  await seedOwnership();
+  await assertSucceeds(getDoc(doc(db('assistant'), 'sessions', 'owned-open')));
+  await assertFails(getDoc(doc(db('assistant'), 'sessions', 'foreign-open')));
+  const own = await assertSucceeds(getDocs(query(collection(db('assistant'), 'sessions'), where('assistantId', '==', 'assistant'))));
+  assert.ok(own.size > 0);
+  assert.equal(own.docs.every((item) => item.data().assistantId === 'assistant'), true);
+  // Query seluruh koleksi (tanpa filter) harus ditolak
+  await assertFails(getDocs(collection(db('assistant'), 'sessions')));
+});
+
+test('SRS-61: Aslab hanya membaca sesi mata kuliah dalam scope-nya', async () => {
+  await assertSucceeds(getDoc(doc(db('aslab-ppk'), 'sessions', 'open')));
+  await assertFails(getDoc(doc(db('aslab-other'), 'sessions', 'open')));
+  await assertFails(updateDoc(doc(db('aslab-ppk'), 'sessions', 'upcoming'), { room: 'Diretas' }));
+});
+
+test('SRS-61: rekap presensi dan izin hanya terbaca oleh penanggung jawab sesi', async () => {
+  await seedOwnership();
+  await assertSucceeds(getDoc(doc(db('assistant'), 'attendance', 'owned-open_caesar')));
+  await assertFails(getDoc(doc(db('assistant'), 'attendance', 'foreign-open_caesar')));
+  await assertFails(getDoc(doc(db('assistant'), 'permissionRequests', 'foreign-open_caesar')));
+  const rekap = await assertSucceeds(getDocs(query(collection(db('assistant'), 'attendance'), where('sessionId', '==', 'owned-open'))));
+  assert.equal(rekap.size, 1);
+  await assertFails(getDocs(query(collection(db('assistant'), 'attendance'), where('sessionId', '==', 'foreign-open'))));
+  await assertFails(getDocs(collection(db('assistant'), 'attendance')));
+});
+
+test('SRS-61: query izin per sesi dengan "in" (dipakai subscribePermissionRequests)', async () => {
+  await seedOwnership();
+  const ok = await assertSucceeds(getDocs(query(collection(db('assistant'), 'permissionRequests'), where('sessionId', 'in', ['owned-open']))));
+  assert.equal(ok.size, 1);
+  await assertFails(getDocs(query(collection(db('assistant'), 'permissionRequests'), where('sessionId', 'in', ['owned-open', 'foreign-open']))));
+});
+
+test('SRS-61: Asprak hanya menutup sesi lama miliknya dan tidak mengubah konfigurasi', async () => {
+  await seedOwnership();
+  const originalAssistant = db('assistant');
+  const movedAssistant = db('moved-asprak');
+
+  await env.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), 'sessions', 'owned-open'), { qrToken: firestore.deleteField() });
+  });
+  await assertFails(updateDoc(doc(movedAssistant, 'sessions', 'owned-open'), { qrToken: 'abcdef0123456789' }));
+  await assertSucceeds(updateDoc(doc(originalAssistant, 'sessions', 'owned-open'), { qrToken: 'abcdef0123456789' }));
+
+  await assertSucceeds(updateDoc(doc(originalAssistant, 'sessions', 'owned-open'), closePayload()));
+  await assertFails(updateDoc(doc(movedAssistant, 'sessions', 'owned-open'), closePayload('moved-asprak')));
+  await assertFails(updateDoc(doc(originalAssistant, 'sessions', 'foreign-open'), closePayload()));
+  await assertFails(updateDoc(doc(originalAssistant, 'sessions', 'owned-open'), { attendanceRadiusMeters: 500 }));
+  // Sesi berjalan tidak bisa diubah konfigurasinya selama masih berjalan
+  await assertFails(updateDoc(doc(originalAssistant, 'sessions', 'open'), { attendanceRadiusMeters: 500 }));
+  await assertFails(updateDoc(doc(originalAssistant, 'sessions', 'open'), { graceMinutes: 120 }));
+});
+
+test('SRS-61: Asprak lain tidak dapat memutuskan izin; mutasi lab, penempatan, denda, notifikasi palsu ditolak', async () => {
+  await seedOwnership();
+  const originalAssistant = db('assistant');
+  const movedAssistant = db('moved-asprak');
+
+  await assertFails(updateDoc(doc(movedAssistant, 'permissionRequests', 'owned-open_caesar'), {
+    status: 'approved', decidedBy: 'moved-asprak', decidedByUid: 'moved-asprak', decidedAt: serverTimestamp(),
   }));
-
-  // Update
-  await assertSucceeds(updateDoc(newSessionRef, { room: 'Lab Multimedia' }));
-  const updated = (await getDoc(newSessionRef)).data();
-  assert.equal(updated.room, 'Lab Multimedia');
-
-  // Delete
-  await assertSucceeds(deleteDoc(newSessionRef));
-  assert.equal((await getDoc(newSessionRef)).exists(), false);
-
-  // Praktikan dilarang create / delete sesi
-  await assertFails(setDoc(doc(db('caesar'), 'sessions', 'illegal_session'), {
-    ...session,
-    status: 'upcoming',
-    participantIds: ['caesar'],
+  await assertFails(updateDoc(doc(originalAssistant, 'labs', 'lab-a'), { radiusMeters: 500 }));
+  await assertFails(setDoc(doc(originalAssistant, 'labAssignments', 'new-placement'), {
+    uid: 'assistant', role: 'praktikan', courseId: 'ppk', labId: 'lab-a',
   }));
-  await assertFails(deleteDoc(doc(db('caesar'), 'sessions', 'open')));
+  await assertFails(setDoc(doc(originalAssistant, 'fineBills', 'fake-bill'), { practitionerId: 'caesar', amountIdr: 10000 }));
+  await assertFails(updateDoc(doc(originalAssistant, 'fineBills', 'existing-bill'), { status: 'paid' }));
+  await assertFails(setDoc(doc(originalAssistant, 'notifications', 'forged-notification'), {
+    toUserId: 'caesar', type: 'payment_success', title: 'Tagihan lunas', body: 'Pembayaran berhasil.',
+    billId: 'existing-bill', createdAt: serverTimestamp(), read: false,
+  }));
 });
-test('SRS-15: Penegakan ketat Security Rules sesi - praktikan hanya read-only jika peserta, dilarang mutasi data/status', async () => {
+
+test('SRS-15: sesi hanya terbaca praktikan peserta; praktikan tidak bisa mengubah sesi', async () => {
   const caesarStore = db('caesar');
-  const outsiderStore = db('outsider');
-  const unauthStore = env.unauthenticatedContext().firestore();
-
-  // 1. Praktikan peserta boleh membaca sesi
   await assertSucceeds(getDoc(doc(caesarStore, 'sessions', 'open')));
-
-  // 2. Praktikan BUKAN peserta dilarang membaca sesi
-  await assertFails(getDoc(doc(outsiderStore, 'sessions', 'open')));
-
-  // 3. User tanpa login dilarang membaca sesi
-  await assertFails(getDoc(doc(unauthStore, 'sessions', 'open')));
-
-  // 4. Praktikan dilarang mengubah status (buka/tutup sesi)
+  await assertFails(getDoc(doc(db('outsider'), 'sessions', 'open')));
+  await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'sessions', 'open')));
   await assertFails(updateDoc(doc(caesarStore, 'sessions', 'upcoming'), { status: 'open' }));
   await assertFails(updateDoc(doc(caesarStore, 'sessions', 'open'), { status: 'closed' }));
-
-  // 5. Praktikan dilarang mengubah data/jadwal sesi (room, participantIds, dll)
   await assertFails(updateDoc(doc(caesarStore, 'sessions', 'open'), { room: 'Ruang Diretas' }));
-  await assertFails(updateDoc(doc(caesarStore, 'sessions', 'open'), { participantIds: ['caesar', 'outsider'] }));
-
-  // 6. Asisten tetap memiliki hak penuh
-  await assertSucceeds(getDoc(doc(db('assistant'), 'sessions', 'open')));
-  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'open'), { room: 'Lab Resmi' }));
+  await assertFails(deleteDoc(doc(caesarStore, 'sessions', 'open')));
 });
 
-test('SRS-15: hak akses koleksi courses — asisten boleh tulis, praktikan hanya baca', async () => {
-  const assistantDb = db('assistant');
-  const caesarDb = db('caesar');
-  const courseRef = doc(assistantDb, 'courses', 'c-mobile');
-
-  // Asisten dapat membuat course
-  await assertSucceeds(setDoc(courseRef, { name: 'Pemrograman Mobile', code: 'IF123' }));
-
-  // Praktikan dapat membaca course
-  await assertSucceeds(getDoc(doc(caesarDb, 'courses', 'c-mobile')));
-
-  // Praktikan dilarang membuat atau mengubah course
-  await assertFails(setDoc(doc(caesarDb, 'courses', 'c-hacked'), { name: 'Hacked', code: 'BAD' }));
-  await assertFails(updateDoc(doc(caesarDb, 'courses', 'c-mobile'), { name: 'Diretas' }));
+test('SRS-15: koleksi courses baca-saja untuk semua peran (seed lewat Admin SDK)', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'courses', 'c-mobile'), { name: 'Pemrograman Mobile', code: 'IF123' });
+  });
+  await assertSucceeds(getDoc(doc(db('caesar'), 'courses', 'c-mobile')));
+  await assertSucceeds(getDoc(doc(db('assistant'), 'courses', 'c-mobile')));
+  await assertFails(setDoc(doc(db('assistant'), 'courses', 'c-new'), { name: 'Baru', code: 'IF999' }));
+  await assertFails(setDoc(doc(db('caesar'), 'courses', 'c-hacked'), { name: 'Hacked', code: 'BAD' }));
+  await assertFails(updateDoc(doc(db('caesar'), 'courses', 'c-mobile'), { name: 'Diretas' }));
 });

@@ -1,10 +1,20 @@
 import { isDocumentId } from '@/utils/attendance-location';
 
-export type NotificationTarget = { pathname: '/presensi'; params: { sessionId: string } } | { pathname: '/explore' };
+export type NotificationTarget =
+  | { pathname: '/presensi'; params: { sessionId: string } }
+  | { pathname: '/riwayat-izin' }
+  | { pathname: '/tagihan/[billId]'; params: { billId: string } };
 
 export function notificationTarget(data: Record<string, unknown> | null | undefined, uid: string): NotificationTarget | null {
   if (!data || data.recipientId !== uid) return null;
-  if (data.type === 'permission_decided') return { pathname: '/explore' };
+  if (data.type === 'permission_decided') return { pathname: '/riwayat-izin' };
+  if (
+    (data.type === 'fine_bill_created' || data.type === 'payment_pending'
+      || data.type === 'payment_success' || data.type === 'payment_failed')
+    && isDocumentId(data.billId)
+  ) {
+    return { pathname: '/tagihan/[billId]', params: { billId: data.billId } };
+  }
   if ((data.type === 'session_opened' || data.type === 'session_updated') && isDocumentId(data.sessionId)) {
     return { pathname: '/presensi', params: { sessionId: data.sessionId } };
   }

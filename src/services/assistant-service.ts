@@ -2,12 +2,11 @@ import {
   Timestamp,
   addDoc,
   collection,
-  deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   updateDoc,
@@ -16,6 +15,7 @@ import {
 } from 'firebase/firestore';
 
 import { auth, db } from '@/lib/firebase';
+import { MAX_LAB_RADIUS_METERS, readLab } from '@/utils/attendance-location';
 import { normalizeNim } from '@/utils/nim';
 import { hasRole } from '@/utils/roles';
 import { getSessionSchedule, getSessionStatus, normalizeSessionStatus } from '@/utils/session-status';
@@ -25,11 +25,11 @@ import type {
   Session,
 } from '../../features/asisten/types';
 import { classifyReason } from './ai/classifier';
-import { notifyUsers } from './notification-service';
 
 export type SessionInput = {
   courseName: string;
   courseCode?: string;
+  courseId?: string;
   classId?: string;
   className: string;
   dateLabel: string;
@@ -57,8 +57,50 @@ function scheduleFields(data: Record<string, any>) {
     ? {
         opensAt: Timestamp.fromDate(schedule.start),
         closesAt: Timestamp.fromDate(schedule.end),
+        scheduledStartAt: Timestamp.fromDate(schedule.start),
+        scheduledEndAt: Timestamp.fromDate(schedule.end),
       }
     : {};
+}
+
+async function assertAssignedAssistant(uid: string, courseId?: string, labId?: string) {
+  if (!courseId || !labId) {
+    throw new Error('Mata kuliah dan laboratorium sesi wajib dipilih.');
+  }
+
+  const [userSnap, assignmentsSnap, labSnap] = await Promise.all([
+    getDoc(doc(db, 'users', uid)),
+    getDocs(query(
+      collection(db, 'labAssignments'),
+      where('uid', '==', uid),
+      where('role', 'in', ['asprak', 'asisten']),
+      where('courseId', '==', courseId),
+      where('labId', '==', labId),
+    )),
+    getDoc(doc(db, 'labs', labId)),
+  ]);
+
+  if (!userSnap.exists() || (!hasRole(userSnap.data(), 'asprak') && !hasRole(userSnap.data(), 'asisten'))) {
+    throw new Error('Hanya Asprak yang dapat mengelola sesi.');
+  }
+  if (assignmentsSnap.empty) {
+    throw new Error('Laboratorium ini tidak termasuk penempatan Asprak akunmu.');
+  }
+  if (!labSnap.exists()) throw new Error('Laboratorium sesi tidak ditemukan.');
+
+  const labData = labSnap.data();
+  const lab = readLab(labSnap.id, labData);
+  if (lab.courseId !== courseId) {
+    throw new Error('Laboratorium tidak sesuai dengan mata kuliah sesi.');
+  }
+  if (!Number.isInteger(lab.graceMinutes) || lab.graceMinutes < 0) {
+    throw new Error('Grace period laboratorium belum valid. Hubungi Aslab.');
+  }
+  if (lab.radiusMeters < 1 || lab.radiusMeters > MAX_LAB_RADIUS_METERS) {
+    throw new Error('Radius laboratorium belum valid. Hubungi Aslab.');
+  }
+
+  return lab;
 }
 
 const QR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
@@ -222,12 +264,17 @@ export async function createSession(
   }
 
   try {
-    // FIX UTAMA: JANGAN TIMPA participantIds! Langsung pakai dari form.
-    const participantIds = input.participantIds || [];
+    const courseId = input.courseId || input.courseCode?.toLowerCase();
+    const lab = await assertAssignedAssistant(user.uid, courseId, input.labId);
+    const schedule = getSessionSchedule({ ...input, dateTimestamp });
+    if (!schedule || schedule.start <= new Date()) {
+      throw new Error('Sesi harus dijadwalkan pada waktu mendatang.');
+    }
 
     const docRef = await addDoc(collection(db, 'sessions'), {
       courseName: input.courseName.trim(),
       courseCode: input.courseCode?.trim() || '',
+      courseId,
       classId: input.classId || '',
       className: input.className.trim(),
       dateLabel: input.dateLabel.trim(),
@@ -237,14 +284,14 @@ export async function createSession(
       assistantName: assistantName || 'Asisten',
       assistantId: user.uid,
       status: 'upcoming',
-      participantIds, // <-- Data dari form Aslab
+      participantIds: [],
       date: dateTimestamp,
       dateTimestamp: dateTimestamp,
       startTime: input.startTime?.trim() || '',
       endTime: input.endTime?.trim() || '',
       ...scheduleFields({ ...input, dateTimestamp }),
       qrToken: generateQrToken(),
-      ...(input.labId ? { labId: input.labId, radiusM: input.radiusM ?? 50 } : {}),
+      labId: lab.id,
       createdAt: serverTimestamp(),
     });
 
@@ -273,12 +320,27 @@ export async function updateSession(
     throw new Error('Sesi praktikum tidak ditemukan.');
   }
 
+  const current = snap.data();
+  if (current.assistantId !== user.uid) {
+    throw new Error('Kamu bukan Asprak penanggung jawab sesi ini.');
+  }
+  if (normalizeSessionStatus(current.status) !== 'upcoming' || getSessionStatus(current) !== 'upcoming') {
+    throw new Error('Hanya sesi yang belum dimulai yang dapat diubah.');
+  }
+
+  const courseId = input.courseId ?? current.courseId;
+  const labId = input.labId ?? current.labId;
+  const lab = await assertAssignedAssistant(user.uid, courseId, labId);
   const updatePayload: Record<string, any> = {
     updatedAt: serverTimestamp(),
+    updatedByUid: user.uid,
+    courseId,
+    labId: lab.id,
   };
 
   if (input.courseName !== undefined) updatePayload.courseName = input.courseName.trim();
   if (input.courseCode !== undefined) updatePayload.courseCode = input.courseCode.trim();
+  if (input.courseId !== undefined) updatePayload.courseId = input.courseId;
   if (input.className !== undefined) updatePayload.className = input.className.trim();
   if (input.dateLabel !== undefined) updatePayload.dateLabel = input.dateLabel.trim();
   if (input.timeRange !== undefined) updatePayload.timeRange = input.timeRange.trim();
@@ -286,14 +348,6 @@ export async function updateSession(
   if (input.description !== undefined) updatePayload.description = input.description.trim();
   if (input.startTime !== undefined) updatePayload.startTime = input.startTime.trim();
   if (input.endTime !== undefined) updatePayload.endTime = input.endTime.trim();
-  if (input.labId !== undefined) updatePayload.labId = input.labId;
-  if (input.radiusM !== undefined) updatePayload.radiusM = input.radiusM;
-  
-  // FIX UTAMA: Jangan timpa participantIds! Pakai langsung dari form kalau ada.
-  if (input.participantIds !== undefined) {
-    updatePayload.participantIds = input.participantIds;
-  }
-
   if (input.classId !== undefined) {
     updatePayload.classId = input.classId;
   }
@@ -309,22 +363,12 @@ export async function updateSession(
     updatePayload.dateTimestamp = dateTs;
   }
 
-  Object.assign(updatePayload, scheduleFields({ ...snap.data(), ...updatePayload }));
+  Object.assign(updatePayload, scheduleFields({ ...current, ...updatePayload }));
 
   try {
     await updateDoc(sessionRef, updatePayload);
   } catch (err: any) {
     throw new Error(err?.message || 'Gagal memperbarui sesi.');
-  }
-}
-
-export async function deleteSession(sessionId: string): Promise<void> {
-  const user = auth?.currentUser;
-  if (!user || !db) throw new Error('Autentikasi Firebase diperlukan.');
-  try {
-    await deleteDoc(doc(db, 'sessions', sessionId));
-  } catch (err: any) {
-    throw new Error(err?.message || 'Gagal menghapus sesi.');
   }
 }
 
@@ -343,43 +387,104 @@ export async function setSessionStatus(
 
   const sessionData = snap.data();
   if (newStatus === 'open') {
+    if (normalizeSessionStatus(sessionData.status) !== 'upcoming') {
+      throw new Error('Hanya sesi yang belum dibuka yang dapat dimulai.');
+    }
     const schedule = getSessionSchedule(sessionData);
+    if (!schedule) throw new Error('Jadwal sesi belum lengkap dan tidak dapat dibuka.');
     const now = new Date();
     if (schedule && now < schedule.start) {
       throw new Error('Sesi belum bisa dibuka sebelum jam mulai.');
     }
-    if (schedule && now > schedule.end) {
+    if (now >= schedule.end) {
       throw new Error('Sesi sudah berakhir dan tidak bisa dibuka lagi.');
     }
-  }
+    const lab = await assertAssignedAssistant(user.uid, sessionData.courseId, sessionData.labId);
+    if (!sessionData.classId) throw new Error('Kelas sesi belum ditentukan.');
 
-  // Kalau buka sesi, ambil snapshot peserta dari labAssignments
-  if (newStatus === 'open' && sessionData.labId) {
-    try {
-      const assignmentsRef = collection(db, 'labAssignments');
-      let conditions: any[] = [
-        where('labId', '==', sessionData.labId),
-        where('role', '==', 'praktikan')
-      ];
-      if (sessionData.classId) {
-        conditions.push(where('classId', '==', sessionData.classId));
-      }
-      
-      const assignmentsSnap = await getDocs(query(assignmentsRef, ...conditions));
-      const freshParticipantIds = assignmentsSnap.docs.map(d => d.data().uid as string);
-
-      await updateDoc(sessionRef, {
-        status: newStatus,
-        participantIds: freshParticipantIds // <-- Sinkronisasi dengan penempatan Aslab
-      });
-      return;
-    } catch (e) {
-      console.error('Gagal narik snapshot peserta:', e);
+    const assignmentsSnap = await getDocs(query(
+      collection(db, 'labAssignments'),
+      where('role', '==', 'praktikan'),
+      where('courseId', '==', sessionData.courseId),
+      where('classId', '==', sessionData.classId),
+      where('labId', '==', sessionData.labId),
+    ));
+    const participantIds = Array.from(new Set(assignmentsSnap.docs
+      .map((item) => item.data().uid)
+      .filter((uid): uid is string => typeof uid === 'string' && uid.length > 0)));
+    if (participantIds.length === 0) {
+      throw new Error('Belum ada praktikan yang ditempatkan pada kelas dan laboratorium ini.');
     }
+
+    const participantSnapshots: {
+      uid: string;
+      name: string;
+      nim: string;
+      avatarId?: string;
+      avatarColor?: string;
+    }[] = [];
+    for (let i = 0; i < participantIds.length; i += 30) {
+      const chunk = participantIds.slice(i, i + 30);
+      const usersSnap = await getDocs(query(
+        collection(db, 'users'),
+        where(documentId(), 'in', chunk),
+      ));
+      participantSnapshots.push(...usersSnap.docs.map((participant) => {
+        const data = participant.data();
+        if (!hasRole(data, 'praktikan')) {
+          throw new Error('Penempatan memuat akun yang bukan praktikan. Hubungi Aslab.');
+        }
+        return {
+          uid: participant.id,
+          name: String(data.name ?? 'Praktikan'),
+          nim: String(data.nim ?? '-'),
+          ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
+          ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}),
+        };
+      }));
+    }
+    if (participantSnapshots.length !== participantIds.length) {
+      throw new Error('Ada akun praktikan pada penempatan yang tidak dapat ditemukan.');
+    }
+
+    await updateDoc(sessionRef, {
+      status: newStatus,
+      participantIds: participantSnapshots.map((participant) => participant.uid),
+      participantSnapshots,
+      openedAt: serverTimestamp(),
+      openedByUid: user.uid,
+      scheduledStartAt: Timestamp.fromDate(schedule.start),
+      scheduledEndAt: Timestamp.fromDate(schedule.end),
+      attendanceRadiusMeters: lab.radiusMeters,
+      graceMinutes: lab.graceMinutes,
+      labSnapshot: {
+        id: lab.id,
+        courseId: lab.courseId,
+        name: lab.name,
+        locationLabel: lab.locationLabel ?? '',
+        latitude: lab.latitude,
+        longitude: lab.longitude,
+        radiusMeters: lab.radiusMeters,
+        graceMinutes: lab.graceMinutes,
+      },
+      updatedAt: serverTimestamp(),
+    });
+    return;
   }
 
-  // Default update kalau tutup sesi atau nggak ada labId
-  await updateDoc(sessionRef, { status: newStatus });
+  if (
+    sessionData.assistantId !== user.uid ||
+    normalizeSessionStatus(sessionData.status) !== 'open' ||
+    getSessionStatus(sessionData) !== 'open'
+  ) {
+    throw new Error('Sesi ini tidak sedang berjalan sebagai tanggung jawabmu.');
+  }
+  await updateDoc(sessionRef, {
+    status: 'closed',
+    closedAt: serverTimestamp(),
+    closedByUid: user.uid,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function syncSessionStatuses(
@@ -400,43 +505,54 @@ export async function syncSessionStatuses(
 }
 
 export function subscribeAssistantSessions(
-  onData: (sessions: Session[]) => void,
+  uid: string,
+  onData: (sessions: Session[], fromCache: boolean) => void,
   onError: (error: Error) => void
 ): Unsubscribe {
-  if (!db) return () => {};
-  const q = query(collection(db, 'sessions'));
+  if (!db) {
+    onError(new Error('Firestore belum siap.'));
+    return () => {};
+  }
+  const q = query(collection(db, 'sessions'), where('assistantId', '==', uid));
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot: any) => {
       const items: Session[] = snapshot.docs.map((d: any) => {
         const raw = d.data();
-        let dateStr = raw.date?.toDate ? raw.date.toDate().toISOString().split('T')[0] : (raw.date || raw.dateLabel || '');
+        const dateValue = raw.dateTimestamp ?? raw.date;
+        const date = dateValue?.toDate?.() ?? (dateValue instanceof Date ? dateValue : null);
+        const dateStr = date
+          ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+          : (typeof dateValue === 'string' ? dateValue : raw.dateLabel || '');
 
         return {
           id: d.id,
           courseName: raw.courseName ?? '',
           courseCode: raw.courseCode ?? '',
+          courseId: raw.courseId ?? '',
           classId: raw.classId ?? '',
           kelas: raw.className ?? raw.kelas ?? '',
           className: raw.className ?? raw.kelas ?? '',
           date: dateStr,
+          dateTimestamp: dateValue,
           dateLabel: raw.dateLabel ?? dateStr,
           startTime: raw.startTime ?? '',
           endTime: raw.endTime ?? '',
           timeRange: raw.timeRange ?? '',
           room: raw.room ?? '',
           labId: raw.labId,
-          radiusM: raw.radiusM,
           qrToken: raw.qrToken,
           assistantId: raw.assistantId ?? '',
           assistantName: raw.assistantName ?? '',
           status: normalizeSessionStatus(raw.status) ?? 'upcoming',
           description: raw.description,
           participantIds: raw.participantIds ?? [],
+          participantSnapshots: raw.participantSnapshots ?? [],
         };
       });
-      onData(items);
+      onData(items, snapshot.metadata.fromCache);
     },
     onError
   );
@@ -444,14 +560,18 @@ export function subscribeAssistantSessions(
 
 export function subscribeSessionAttendances(
   sessionId: string,
-  onData: (attendances: Attendance[]) => void,
+  onData: (attendances: Attendance[], fromCache: boolean) => void,
   onError: (error: Error) => void
 ): Unsubscribe {
-  if (!db) return () => {};
+  if (!db) {
+    onError(new Error('Firestore belum siap.'));
+    return () => {};
+  }
   const q = query(collection(db, 'attendance'), where('sessionId', '==', sessionId));
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     async (snapshot: any) => {
       const records = snapshot.docs.map((d: any) => {
         const raw = d.data();
@@ -462,6 +582,7 @@ export function subscribeSessionAttendances(
           practitionerName: raw.practitionerName || '',
           practitionerNim: raw.practitionerNim || '',
           checkedInAt: raw.checkedInAt?.toMillis?.() ?? raw.checkedInAt ?? Date.now(),
+          timeliness: raw.timeliness === 'on_time' || raw.timeliness === 'late' ? raw.timeliness : null,
           status: 'PRESENT' as const,
         };
       });
@@ -478,23 +599,44 @@ export function subscribeSessionAttendances(
         })
       );
 
-      onData(enriched.sort((a, b) => Number(a.checkedInAt) - Number(b.checkedInAt)));
+      onData(
+        enriched.sort((a, b) => Number(a.checkedInAt) - Number(b.checkedInAt)),
+        snapshot.metadata.fromCache,
+      );
     },
     onError
   );
 }
 
 export function subscribePermissionRequests(
-  onData: (permissions: PermissionRequestItem[]) => void,
+  sessionIds: string[],
+  onData: (permissions: PermissionRequestItem[], fromCache: boolean) => void,
   onError: (error: Error) => void
 ): Unsubscribe {
-  if (!db) return () => {};
-  const q = query(collection(db, 'permissionRequests'), orderBy('createdAt', 'desc'));
+  if (!db) {
+    onError(new Error('Firestore belum siap.'));
+    return () => {};
+  }
+  const ids = Array.from(new Set(sessionIds.filter(Boolean)));
+  if (ids.length === 0) {
+    onData([], false);
+    return () => {};
+  }
 
-  return onSnapshot(
-    q,
-    async (snapshot: any) => {
-      const records = snapshot.docs.map((d: any) => {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
+  const results = new Map<number, PermissionRequestItem[]>();
+  const cacheStates = new Map<number, boolean>();
+  const emit = () => onData(
+    Array.from(results.values()).flat().sort((a, b) => Number(b.createdAt) - Number(a.createdAt)),
+    Array.from(cacheStates.values()).some(Boolean),
+  );
+
+  const unsubscribes = chunks.map((chunk, index) => onSnapshot(
+    query(collection(db, 'permissionRequests'), where('sessionId', 'in', chunk)),
+    { includeMetadataChanges: true },
+    async (snapshot) => {
+      const records = snapshot.docs.map((d) => {
         const raw = d.data();
         return {
           id: d.id,
@@ -503,79 +645,120 @@ export function subscribePermissionRequests(
           practitionerName: raw.practitionerName || '',
           practitionerNim: raw.practitionerNim || '',
           reason: raw.reason ?? '',
-          status: (raw.status as any) ?? 'pending',
+          status: raw.status ?? 'pending',
           createdAt: raw.createdAt?.toMillis?.() ?? raw.createdAt ?? Date.now(),
           session: raw.session ?? {},
           ai: raw.ai ?? { status: 'pending' },
           decisionNote: raw.decisionNote,
-          decidedBy: raw.decidedBy,
+          decidedBy: raw.decidedByUid ?? raw.decidedBy,
           decidedAt: raw.decidedAt?.toMillis?.() ?? raw.decidedAt ?? null,
-        };
+        } as PermissionRequestItem;
       });
 
-      const enriched = await Promise.all(
-        records.map(async (rec: any) => {
-          if (rec.practitionerName && rec.practitionerNim) return rec;
-          const profile = await resolvePractitionerProfile(rec.practitionerId);
-          return {
-            ...rec,
-            practitionerName: rec.practitionerName || profile.name,
-            practitionerNim: rec.practitionerNim || profile.nim,
-          };
-        })
-      );
-
-      onData(enriched);
+      const enriched = await Promise.all(records.map(async (record) => {
+        if (record.practitionerName && record.practitionerNim) return record;
+        const profile = await resolvePractitionerProfile(record.practitionerId);
+        return {
+          ...record,
+          practitionerName: record.practitionerName || profile.name,
+          practitionerNim: record.practitionerNim || profile.nim,
+        };
+      }));
+      results.set(index, enriched);
+      cacheStates.set(index, snapshot.metadata.fromCache);
+      emit();
     },
-    onError
-  );
+    onError,
+  ));
+  return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+}
+
+export function subscribeAssistantPermissionRequests(
+  uid: string,
+  onData: (permissions: PermissionRequestItem[], fromCache: boolean) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  let active = true;
+  let sessionUnsubscribe: Unsubscribe | null = null;
+  let permissionUnsubscribes: Unsubscribe[] = [];
+  let previousIds = '';
+  let sessionsFromCache = false;
+  const results = new Map<number, PermissionRequestItem[]>();
+  const cacheStates = new Map<number, boolean>();
+
+  const stopPermissions = () => {
+    permissionUnsubscribes.forEach((unsubscribe) => unsubscribe());
+    permissionUnsubscribes = [];
+    results.clear();
+    cacheStates.clear();
+  };
+  sessionUnsubscribe = subscribeAssistantSessions(uid, (sessions, fromCache) => {
+    sessionsFromCache = fromCache;
+    const ids = sessions.map((session) => session.id);
+    const key = ids.slice().sort().join(',');
+    if (!active) return;
+    if (key === previousIds) {
+      if (results.size > 0) {
+        onData(
+          Array.from(results.values()).flat().sort((a, b) => Number(b.createdAt) - Number(a.createdAt)),
+          sessionsFromCache || Array.from(cacheStates.values()).some(Boolean),
+        );
+      }
+      return;
+    }
+    previousIds = key;
+    stopPermissions();
+    if (ids.length === 0) {
+      onData([], sessionsFromCache);
+      return;
+    }
+
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
+    permissionUnsubscribes = chunks.map((chunk, index) => subscribePermissionRequests(
+      chunk,
+      (items, fromCache) => {
+        if (!active) return;
+        results.set(index, items);
+        cacheStates.set(index, fromCache);
+        onData(
+          Array.from(results.values()).flat().sort((a, b) => Number(b.createdAt) - Number(a.createdAt)),
+          sessionsFromCache || Array.from(cacheStates.values()).some(Boolean),
+        );
+      },
+      onError,
+    ));
+  }, onError);
+
+  return () => {
+    active = false;
+    sessionUnsubscribe?.();
+    stopPermissions();
+  };
 }
 
 export async function processPendingPermissionAi(
-  requests?: Pick<PermissionRequestItem, 'id' | 'reason' | 'ai'>[]
+  requests: Pick<PermissionRequestItem, 'id' | 'reason' | 'ai'>[],
 ): Promise<void> {
   const user = auth?.currentUser;
-  if (!user || !db) return;
-  try {
-    let pending: any[];
-    if (requests) {
-      pending = requests.filter((item) => item.ai.status === 'pending' || item.ai.status === 'failed');
-    } else {
-      const snapshot = await getDocs(query(collection(db, 'permissionRequests'), where('ai.status', 'in', ['pending', 'failed'])));
-      pending = snapshot.docs.map((document) => {
-        const raw = document.data();
-        return { id: document.id, reason: String(raw.reason ?? ''), ai: raw.ai ?? { status: 'pending' } };
+  if (!user || !db) throw new Error('Autentikasi Firebase diperlukan.');
+  const pending = requests.filter((item) => item.ai.status === 'pending');
+
+  await Promise.all(pending.map(async (item) => {
+    if (aiInFlight.has(item.id)) return;
+    aiInFlight.add(item.id);
+    try {
+      const result = await classifyReason(item.reason);
+      await updateDoc(doc(db, 'permissionRequests', item.id), { ai: result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Analisis alasan izin gagal.';
+      await updateDoc(doc(db, 'permissionRequests', item.id), {
+        ai: { status: 'failed', error: message },
       });
+    } finally {
+      aiInFlight.delete(item.id);
     }
-
-    await Promise.all(pending.map(async (item) => {
-        if (aiInFlight.has(item.id)) return;
-        aiInFlight.add(item.id);
-        try {
-          const result = await classifyReason(item.reason);
-          await updateDoc(doc(db!, 'permissionRequests', item.id), { ai: result });
-        } catch {} finally {
-          aiInFlight.delete(item.id);
-        }
-      })
-    );
-  } catch {}
-}
-
-export function subscribePendingPermissionAiAutoProcessor(): Unsubscribe {
-  const user = auth?.currentUser;
-  if (!user || !db) return () => {};
-  const q = query(collection(db, 'permissionRequests'), where('ai.status', 'in', ['pending', 'failed']));
-
-  return onSnapshot(q, (snapshot) => {
-      if (snapshot.empty) return;
-      const pending = snapshot.docs.map((document) => {
-        const raw = document.data();
-        return { id: document.id, reason: String(raw.reason ?? ''), ai: raw.ai ?? { status: 'pending' } };
-      });
-      void processPendingPermissionAi(pending);
-    }, () => {}
-  );
+  }));
 }
 
 export async function decidePermissionRequest(
@@ -591,24 +774,19 @@ export async function decidePermissionRequest(
   if (!snap.exists()) throw new Error('Dokumen pengajuan izin tidak ditemukan.');
   const current = snap.data();
   if (current.status !== 'pending') throw new Error('Pengajuan izin ini sudah diputuskan sebelumnya.');
+  const sessionSnap = await getDoc(doc(db, 'sessions', String(current.sessionId ?? '')));
+  if (!sessionSnap.exists()) throw new Error('Sesi untuk pengajuan izin ini tidak ditemukan.');
+  const session = sessionSnap.data();
+  if (session.assistantId !== user.uid) {
+    throw new Error('Kamu bukan Asprak penanggung jawab sesi ini.');
+  }
+  await assertAssignedAssistant(user.uid, session.courseId, session.labId);
 
   await updateDoc(ref, {
     status: decision,
     decidedBy: user.uid,
+    decidedByUid: user.uid,
     decidedAt: serverTimestamp(),
     decisionNote: decisionNote.trim(),
   });
-
-  try {
-    const approved = decision === 'approved';
-    const course = current.session?.courseName ?? 'praktikum';
-    const date = current.session?.dateLabel ? ` (${current.session.dateLabel})` : '';
-    const note = decisionNote.trim();
-    await notifyUsers([current.practitionerId], {
-      type: approved ? 'izin_diterima' : 'izin_ditolak',
-      title: approved ? 'Izin diterima' : 'Izin ditolak',
-      body: `Pengajuan izin ${course}${date} ${approved ? 'disetujui' : 'ditolak'}.` + (note ? ` Catatan: ${note}` : ''),
-      sessionId: current.sessionId,
-    });
-  } catch {}
 }

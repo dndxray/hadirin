@@ -4,14 +4,12 @@ import { HomeIllustration } from '@/components/home-illustration';
 import { NotificationBell } from '@/components/notification-bell';
 import { QuickIllustration, type QuickKind } from '@/components/quick-menu-illustrations';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/firebase';
-import { createSession, syncSessionStatuses } from '@/services/assistant-service';
+import { createSession, subscribeAssistantSessions } from '@/services/assistant-service';
 import { todayLabel as formatTodayLabel, greeting } from '@/utils/home-format';
 import { dayStartMs, sessionMs } from '@/utils/schedule';
 import { getSessionStatus } from '@/utils/session-status';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { collection, onSnapshot, query } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -56,30 +54,44 @@ export function AsistenHome() {
   const { profile } = useAuth();
 
   const [classes, setClasses] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [classesOwner, setClassesOwner] = useState<string | null>(null);
+  const [cacheState, setCacheState] = useState<{ uid: string; fromCache: boolean } | null>(null);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [loadErrorState, setLoadErrorState] = useState<{ uid: string; error: string } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [search, setSearch] = useState('');
   const [tick, setTick] = useState(0);
 
+  const uid = profile?.uid ?? '';
+  const currentLoadKey = `${uid}:${loadAttempt}`;
+  const loading = !!uid && loadedKey !== currentLoadKey;
+  const loadError = uid
+    ? loadErrorState?.uid === uid
+      ? loadErrorState.error
+      : null
+    : 'Akun Asprak tidak tersedia. Masuk kembali lalu coba lagi.';
+  const currentClasses = classesOwner === uid ? classes : [];
+  const fromCache = cacheState?.uid === uid && cacheState.fromCache;
+
   useEffect(() => {
-    const qSessions = query(collection(db, 'sessions'));
-    const unsubSessions = onSnapshot(
-      qSessions,
-      (snapshot) => {
-        const classData = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setClasses(classData);
-        setLoading(false);
-        void syncSessionStatuses(classData);
+    if (!uid) return;
+    const unsubscribe = subscribeAssistantSessions(
+      uid,
+      (items, cached) => {
+        setClasses(items);
+        setClassesOwner(uid);
+        setCacheState({ uid, fromCache: cached });
+        setLoadedKey(currentLoadKey);
+        setLoadErrorState(null);
       },
       (error) => {
-        console.error('Gagal load sesi:', error);
-        setLoading(false);
-      }
+        setLoadedKey(currentLoadKey);
+        setLoadErrorState({ uid, error: `Gagal memuat sesi: ${error.message}` });
+      },
     );
 
-    return () => {
-      unsubSessions();
-    };
-  }, []);
+    return () => unsubscribe();
+  }, [uid, currentLoadKey]);
 
   // Hitung ulang tiap menit supaya status dan pergantian hari ikut ter-update
   useEffect(() => {
@@ -97,7 +109,7 @@ export function AsistenHome() {
 
     const q = search.trim().toLowerCase();
     const entries: Entry[] = [];
-    for (const session of classes) {
+    for (const session of currentClasses) {
       const ms = sessionMs(session);
       if (ms === null) continue;
 
@@ -125,7 +137,7 @@ export function AsistenHome() {
         String(a.session.startTime ?? '').localeCompare(String(b.session.startTime ?? ''))
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [classes, search, tick]);
+  }, [currentClasses, search, tick]);
 
   const firstName = (profile?.name ?? '').split(/\s+/)[0] || 'Asisten';
 
@@ -212,6 +224,11 @@ export function AsistenHome() {
             <View style={styles.dateIconBg}>
               <Ionicons name="calendar" size={20} color="#FFFFFF" />
             </View>
+            {fromCache ? (
+              <Text accessibilityLiveRegion="polite" style={styles.offlineNotice}>
+                Offline · menampilkan data tersimpan
+              </Text>
+            ) : null}
             <View>
               <Text style={styles.dateText}>{formatTodayLabel()}</Text>
               <Text style={styles.dateSubText}>{today.length} sesi terjadwal hari ini</Text>
@@ -220,6 +237,16 @@ export function AsistenHome() {
 
           {loading ? (
             <ActivityIndicator size="large" color={authColors.navy} style={{ marginTop: 20 }} />
+          ) : loadError ? (
+            <View style={styles.emptyWrap}>
+              <Text style={styles.emptyText}>{loadError}</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setLoadAttempt((attempt) => attempt + 1)}
+              >
+                <Text style={styles.emptyLink}>Coba lagi</Text>
+              </Pressable>
+            </View>
           ) : today.length === 0 ? (
             <View style={styles.emptyWrap}>
               <Text style={styles.emptyText}>
@@ -375,4 +402,5 @@ const styles = StyleSheet.create({
   emptyWrap: { alignItems: 'center', gap: 8, marginTop: 20 },
   emptyText: { textAlign: 'center', color: '#64748B', lineHeight: 20 },
   emptyLink: { color: '#2F5BEA', fontWeight: '700', fontSize: 14 },
+  offlineNotice: { color: '#8A5309', fontSize: 12, marginTop: 10, textAlign: 'center' },
 });

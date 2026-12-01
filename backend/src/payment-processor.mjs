@@ -236,6 +236,10 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
       throw err;
     }
 
+    const eventId = `payment_${orderId}_${mappedStatus}`;
+    const eventRef = db.collection('notificationEvents').doc(eventId);
+    const eventSnap = await transaction.get(eventRef);
+
     // SRS-69: Webhook gagal yang terlambat tidak boleh menurunkan status tagihan yang sudah lunas
     if (bill.status === 'paid' && mappedStatus !== 'success') {
       transaction.update(attemptRef, {
@@ -254,9 +258,6 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
     }
 
     // Idempoten: jika attempt sudah di status yang sama dan tagihan sudah sinkron, tidak perlu memicu event ulang
-    const alreadySameState = attempt.status === mappedStatus &&
-      (mappedStatus !== 'success' || bill.status === 'paid');
-
     transaction.update(attemptRef, {
       status: mappedStatus,
       gatewayStatus: String(payload.transaction_status || ''),
@@ -290,9 +291,7 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
       }
     }
 
-    if (!alreadySameState) {
-      const eventId = `payment_${orderId}_${mappedStatus}`;
-      const eventRef = db.collection('notificationEvents').doc(eventId);
+    if (!eventSnap.exists) {
       const courseLabel = bill.session?.courseName || 'Praktikum';
       const copy = mappedStatus === 'success'
         ? {
@@ -306,7 +305,7 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
           }
         : {
             title: 'Menunggu Pembayaran Denda',
-            body: `Instruksi pembayaran denda ${courseLabel} menunggu penyelesaian.`,
+            body: `Pembayaran denda ${courseLabel} belum selesai. Lanjutkan pembayaran melalui detail tagihan.`,
           };
 
       transaction.set(

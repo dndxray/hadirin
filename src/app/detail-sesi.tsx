@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, documentId, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,19 +15,19 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BackButton } from '@/components/back-button';
+import { AvatarArt } from '@/components/avatar-art';
 import { StateView } from '@/components/state-view';
+import { findAvatar } from '@/constants/avatars';
 import { useAttendance } from '@/context/attendance-context';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/firebase';
 import {
-  deleteSession,
   ensureSessionQrToken,
   setSessionStatus,
   subscribePermissionRequests,
   subscribeSessionAttendances,
   updateSession,
 } from '@/services/assistant-service';
-import { notifyUsers } from '@/services/notification-service';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 import { initials } from '@/utils/home-format';
 import { normalizeNim } from '@/utils/nim';
@@ -43,7 +43,17 @@ const PREVIEW_COUNT = 4;
 
 type Filter = 'semua' | 'hadir' | 'belum' | 'izin';
 type RowStatus = 'hadir' | 'belum' | 'izin';
-type Row = { key: string; name: string; nim: string; status: RowStatus; time: number | null };
+type Row = {
+  key: string;
+  uid?: string;
+  name: string;
+  nim: string;
+  avatarId?: string;
+  avatarColor?: string;
+  status: RowStatus;
+  time: number | null;
+  timeliness?: 'on_time' | 'late' | null;
+};
 
 const AVATAR_TONES = [
   { bg: '#FDE8D7', fg: '#C2570C' },
@@ -187,28 +197,79 @@ export default function DetailSesiScreen() {
   const { records, permissions } = useAttendance();
 
   const [session, setSession] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedSessionKey, setLoadedSessionKey] = useState('');
+  const [sessionCacheState, setSessionCacheState] = useState<{ id: string; fromCache: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
   const [generatedQrToken, setGeneratedQrToken] = useState<string | null>(null);
 
   const [attendances, setAttendances] = useState<Attendance[]>([]);
+  const [attendanceLoadKey, setAttendanceLoadKey] = useState('');
+  const [attendanceCacheState, setAttendanceCacheState] = useState<{ id: string; fromCache: boolean } | null>(null);
   const [attendanceError, setAttendanceError] = useState<string | null>(null);
   const [permissionItems, setPermissionItems] = useState<PermissionRequestItem[]>([]);
-  const [roster, setRoster] = useState<{ nim: string; name: string }[]>([]);
+  const [permissionLoadKey, setPermissionLoadKey] = useState('');
+  const [permissionCacheState, setPermissionCacheState] = useState<{ id: string; fromCache: boolean } | null>(null);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [resolvedRoster, setResolvedRoster] = useState<{
+    sessionId: string;
+    people: {
+      uid?: string;
+      nim: string;
+      name: string;
+      avatarId?: string;
+      avatarColor?: string;
+    }[];
+  } | null>(null);
+  const [retryVersion, setRetryVersion] = useState(0);
   const [filter, setFilter] = useState<Filter>('semua');
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(Date.now);
 
   const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
-  const classId: string = session?.classId ?? '';
-
+  const currentSessionKey = `${sessionId ?? ''}:${profile?.uid ?? ''}:${retryVersion}`;
+  const currentDataKey = `${sessionId ?? ''}:${retryVersion}`;
+  const loading = !!sessionId && loadedSessionKey !== currentSessionKey;
+  const attendanceLoading = !!sessionId && attendanceLoadKey !== currentDataKey;
+  const permissionLoading = !!sessionId && permissionLoadKey !== currentDataKey;
+  const fromCache = [sessionCacheState, attendanceCacheState, permissionCacheState]
+    .some((value) => value !== null && value.id === sessionId && value.fromCache);
+  const savedRoster = Array.isArray(session?.participantSnapshots)
+    ? session.participantSnapshots as {
+        uid: string;
+        name: string;
+        nim: string;
+        avatarId?: string;
+        avatarColor?: string;
+      }[]
+    : null;
+  const rosterSessionId = session?.id as string | undefined;
+  const roster = useMemo(
+    () => {
+      const currentRoster = savedRoster
+        ?? (resolvedRoster && resolvedRoster.sessionId === rosterSessionId ? resolvedRoster.people : []);
+      const profileByUid = new Map<string, NonNullable<typeof resolvedRoster>['people'][number]>();
+      if (resolvedRoster && resolvedRoster.sessionId === rosterSessionId) {
+        resolvedRoster.people.forEach((person) => {
+          if (person.uid) profileByUid.set(person.uid, person);
+        });
+      }
+      return currentRoster.map((person) => {
+        const profile = person.uid ? profileByUid.get(person.uid) : undefined;
+        return {
+          ...person,
+          avatarId: person.avatarId ?? profile?.avatarId,
+          avatarColor: person.avatarColor ?? profile?.avatarColor,
+        };
+      });
+    },
+    [savedRoster, resolvedRoster, rosterSessionId],
+  );
   const goBack = () => {
     if (router.canGoBack()) router.back();
     else router.replace('/home');
@@ -219,160 +280,121 @@ export default function DetailSesiScreen() {
 
     const unsubscribe = onSnapshot(
       doc(db, 'sessions', sessionId),
+      { includeMetadataChanges: true },
       (snapshot) => {
+        setSessionCacheState({ id: sessionId, fromCache: snapshot.metadata.fromCache });
         if (!snapshot.exists()) {
           setSession(null);
+          setError(null);
         } else {
-          setSession({ id: snapshot.id, ...snapshot.data() });
+          const data = snapshot.data();
+          if (isAsisten && data.assistantId !== profile?.uid) {
+            setSession(null);
+            setError('Kamu tidak berwenang membuka sesi ini.');
+            setLoadedSessionKey(currentSessionKey);
+            return;
+          }
+          setSession({ id: snapshot.id, ...data });
         }
         setError(null);
-        setLoading(false);
+        setLoadedSessionKey(currentSessionKey);
       },
       (failure) => {
         setError(firebaseErrorMessage(failure));
-        setLoading(false);
+        setLoadedSessionKey(currentSessionKey);
       },
     );
 
     return () => unsubscribe();
-  }, [sessionId]);
+  }, [sessionId, isAsisten, profile?.uid, currentSessionKey]);
 
   useEffect(() => {
     if (!isAsisten || !sessionId) return;
 
     const unsubscribe = subscribeSessionAttendances(
       sessionId,
-      (items) => {
+      (items, cached) => {
         setAttendances(items);
+        setAttendanceCacheState({ id: sessionId, fromCache: cached });
+        setAttendanceLoadKey(currentDataKey);
         setAttendanceError(null);
       },
-      () => setAttendanceError('Gagal memuat data kehadiran. Periksa koneksi.'),
+      (failure) => {
+        setAttendanceError(`Gagal memuat data kehadiran: ${firebaseErrorMessage(failure)}`);
+        setAttendanceLoadKey(currentDataKey);
+      },
     );
 
     return () => unsubscribe();
-  }, [isAsisten, sessionId]);
+  }, [isAsisten, sessionId, currentDataKey]);
 
   // Izin yang sudah disetujui untuk sesi ini (dipakai di filter "Izin")
   useEffect(() => {
     if (!isAsisten || !sessionId) return;
 
     const unsubscribe = subscribePermissionRequests(
-      (items) =>
+      [sessionId],
+      (items, cached) => {
         setPermissionItems(
           items.filter((item) => item.sessionId === sessionId && item.status === 'approved'),
-        ),
-      () => setPermissionItems([]),
+        );
+        setPermissionCacheState({ id: sessionId, fromCache: cached });
+        setPermissionLoadKey(currentDataKey);
+        setPermissionError(null);
+      },
+      (failure) => {
+        setPermissionItems([]);
+        setPermissionError(`Gagal memuat keputusan izin: ${firebaseErrorMessage(failure)}`);
+        setPermissionLoadKey(currentDataKey);
+      },
     );
 
     return () => unsubscribe();
-  }, [isAsisten, sessionId]);
+  }, [isAsisten, sessionId, currentDataKey]);
 
-  // Muat roster peserta dari labAssignments (Sprint 4) atau fallback ke classes.participants
+  // Sesi baru menyimpan snapshot peserta saat dibuka agar perubahan penempatan
+  // berikutnya tidak mengubah rekap sesi yang sedang atau sudah berjalan.
   useEffect(() => {
-    if (!isAsisten || !session) return;
-
+    const participantIds = Array.from(new Set([
+      ...(Array.isArray(session?.participantIds) ? session.participantIds : []),
+      ...(Array.isArray(session?.participantSnapshots)
+        ? session.participantSnapshots.map((person: { uid?: string }) => person.uid)
+        : []),
+    ].filter((uid): uid is string => typeof uid === 'string' && uid.length > 0)));
+    if (!isAsisten || !rosterSessionId || participantIds.length === 0) return;
     let active = true;
-    let unsubLegacy: (() => void) | null = null;
-    let unsubAssignments: (() => void) | null = null;
 
-    const sessionParticipantIds: string[] = Array.isArray(session.participantIds)
-      ? session.participantIds
-      : [];
-    const sessionLabId: string = session.labId ?? '';
-
-    const loadRoster = async () => {
-      try {
-        const usersSnap = await getDocs(collection(db, 'users'));
-        if (!active) return;
-
-        const userMap = new Map<string, { name: string; nim: string }>(
-          usersSnap.docs.map((d) => [
-            d.id,
-            {
-              name: String(d.data().name ?? 'Praktikan'),
-              nim: String(d.data().nim ?? '-'),
-            },
-          ]),
-        );
-
-        if (classId) {
-          unsubLegacy = onSnapshot(
-            doc(db, 'classes', classId),
-            (snapshot) => {
-              const legacy = (snapshot.data()?.participants ?? []) as { nim: string; name: string }[];
-              if (legacy.length > 0) setRoster(legacy);
-            },
-            () => {},
-          );
-
-          unsubAssignments = onSnapshot(
-            query(collection(db, 'labAssignments'), where('classId', '==', classId)),
-            (assignSnap) => {
-              const praktikans = assignSnap.docs
-                .map((d) => d.data())
-                .filter((d) => d.role === 'praktikan');
-
-              const labFiltered = sessionLabId
-                ? praktikans.filter((d) => d.labId === sessionLabId)
-                : praktikans;
-
-              const target =
-                labFiltered.length > 0
-                  ? labFiltered
-                  : sessionParticipantIds.length > 0
-                    ? praktikans.filter((d) => sessionParticipantIds.includes(String(d.uid ?? '')))
-                    : praktikans;
-
-              if (target.length > 0) {
-                const mapped = target
-                  .map((d) => {
-                    const uid = String(d.uid ?? '');
-                    const u = userMap.get(uid);
-                    return {
-                      nim: u?.nim || '-',
-                      name: u?.name || 'Praktikan',
-                    };
-                  })
-                  .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
-                setRoster(mapped);
-              } else if (sessionParticipantIds.length > 0) {
-                const fallback = sessionParticipantIds
-                  .map((uid) => {
-                    const u = userMap.get(uid);
-                    return { nim: u?.nim || '-', name: u?.name || 'Praktikan' };
-                  })
-                  .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
-                setRoster(fallback);
-              } else {
-                setRoster([]);
-              }
-            },
-            () => setRoster([]),
-          );
-        } else if (sessionParticipantIds.length > 0) {
-          const fallback = sessionParticipantIds
-            .map((uid) => {
-              const u = userMap.get(uid);
-              return { nim: u?.nim || '-', name: u?.name || 'Praktikan' };
-            })
-            .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
-          setRoster(fallback);
-        } else {
-          setRoster([]);
-        }
-      } catch {
-        if (active) setRoster([]);
+    void (async () => {
+      const users: {
+        uid: string;
+        name: string;
+        nim: string;
+        avatarId?: string;
+        avatarColor?: string;
+      }[] = [];
+      for (let i = 0; i < participantIds.length; i += 30) {
+        const usersSnap = await getDocs(query(
+          collection(db, 'users'),
+          where(documentId(), 'in', participantIds.slice(i, i + 30)),
+        ));
+        users.push(...usersSnap.docs.map((user) => ({
+          uid: user.id,
+          name: String(user.data().name ?? 'Praktikan'),
+          nim: String(user.data().nim ?? '-'),
+          ...(typeof user.data().avatarId === 'string' ? { avatarId: user.data().avatarId } : {}),
+          ...(typeof user.data().avatarColor === 'string' ? { avatarColor: user.data().avatarColor } : {}),
+        })));
       }
-    };
+      if (active) setResolvedRoster({
+        sessionId: rosterSessionId,
+        people: users.sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })),
+      });
+    })().catch((failure) => {
+      if (active) setError(`Gagal memuat snapshot peserta: ${firebaseErrorMessage(failure)}`);
+    });
 
-    void loadRoster();
-
-    return () => {
-      active = false;
-      unsubLegacy?.();
-      unsubAssignments?.();
-    };
-  }, [isAsisten, classId, session?.id, session?.labId, session?.participantIds]);
+    return () => { active = false; };
+  }, [isAsisten, rosterSessionId, session, retryVersion]);
 
   // Perbarui hitung mundur "x menit lagi" dan status buka/tutup
   useEffect(() => {
@@ -382,10 +404,18 @@ export default function DetailSesiScreen() {
 
   // Gabungkan roster kelas dengan data presensi dan izin (khusus tampilan asisten)
   const rows = useMemo<Row[]>(() => {
+    const attByUid = new Map<string, Attendance>();
     const attByNim = new Map<string, Attendance>();
-    attendances.forEach((a) => attByNim.set(normalizeNim(String(a.practitionerNim ?? '')), a));
+    attendances.forEach((a) => {
+      if (a.practitionerId) attByUid.set(a.practitionerId, a);
+      if (a.practitionerNim) attByNim.set(normalizeNim(String(a.practitionerNim)), a);
+    });
+    const izinByUid = new Map<string, PermissionRequestItem>();
     const izinByNim = new Map<string, PermissionRequestItem>();
-    permissionItems.forEach((p) => izinByNim.set(normalizeNim(String(p.practitionerNim ?? '')), p));
+    permissionItems.forEach((p) => {
+      if (p.practitionerId) izinByUid.set(p.practitionerId, p);
+      if (p.practitionerNim) izinByNim.set(normalizeNim(String(p.practitionerNim)), p);
+    });
 
     const usedAtt = new Set<string>();
     const usedIzin = new Set<string>();
@@ -393,25 +423,32 @@ export default function DetailSesiScreen() {
 
     roster.forEach((person, index) => {
       const key = normalizeNim(String(person.nim ?? ''));
-      const att = attByNim.get(key);
+      const att = (person.uid ? attByUid.get(person.uid) : undefined) ?? attByNim.get(key);
       if (att) {
         usedAtt.add(att.id);
         result.push({
           key: `r-${index}`,
+          uid: person.uid,
           name: person.name || att.practitionerName || 'Praktikan',
           nim: person.nim,
+          avatarId: person.avatarId,
+          avatarColor: person.avatarColor,
           status: 'hadir',
           time: toMs(att.checkedInAt),
+          timeliness: att.timeliness ?? null,
         });
         return;
       }
-      const izin = izinByNim.get(key);
+      const izin = (person.uid ? izinByUid.get(person.uid) : undefined) ?? izinByNim.get(key);
       if (izin) {
         usedIzin.add(izin.id);
         result.push({
           key: `r-${index}`,
+          uid: person.uid,
           name: person.name || izin.practitionerName || 'Praktikan',
           nim: person.nim,
+          avatarId: person.avatarId,
+          avatarColor: person.avatarColor,
           status: 'izin',
           time: null,
         });
@@ -419,8 +456,11 @@ export default function DetailSesiScreen() {
       }
       result.push({
         key: `r-${index}`,
+        uid: person.uid,
         name: person.name || 'Praktikan',
         nim: person.nim,
+        avatarId: person.avatarId,
+        avatarColor: person.avatarColor,
         status: 'belum',
         time: null,
       });
@@ -432,10 +472,12 @@ export default function DetailSesiScreen() {
       .forEach((a) =>
         result.push({
           key: `a-${a.id}`,
+          uid: a.practitionerId,
           name: a.practitionerName || 'Praktikan',
           nim: a.practitionerNim || '-',
           status: 'hadir',
           time: toMs(a.checkedInAt),
+          timeliness: a.timeliness ?? null,
         }),
       );
     permissionItems
@@ -443,6 +485,7 @@ export default function DetailSesiScreen() {
       .forEach((p) =>
         result.push({
           key: `p-${p.id}`,
+          uid: p.practitionerId,
           name: p.practitionerName || 'Praktikan',
           nim: p.practitionerNim || '-',
           status: 'izin',
@@ -490,11 +533,11 @@ export default function DetailSesiScreen() {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + 32, paddingHorizontal: 20 }]}>
         <StateView
-          kind="empty"
+          kind={error ? 'error' : 'empty'}
           title="Sesi tidak ditemukan"
-          message={error ?? 'Data mungkin sudah dihapus oleh asisten.'}
-          actionLabel="Kembali ke Home"
-          onAction={goBack}
+          message={error ?? 'Data sesi mungkin sudah dihapus oleh asisten.'}
+          actionLabel={error ? 'Coba lagi' : 'Kembali ke Home'}
+          onAction={error ? () => setRetryVersion((value) => value + 1) : goBack}
         />
       </View>
     );
@@ -505,10 +548,10 @@ export default function DetailSesiScreen() {
   const finished = isSessionFinished(session, nowDate);
   const schedule = getSessionSchedule(session);
   const notStarted = !!schedule && nowDate < schedule.start;
-  const toggleBlocked = finished || notStarted;
+  const toggleBlocked = finished || notStarted || status === 'closed';
 
   const participantIds: string[] = session.participantIds ?? [];
-  const unmappedCount = Math.max(0, roster.length - participantIds.length);
+  const unmappedCount = Math.max(0, participantIds.length - roster.length);
   const isParticipant = !!profile.uid && participantIds.includes(profile.uid);
   const attended = records.some((record) => record.sessionId === session.id);
   const requested = permissions.some((request) => request.sessionId === session.id);
@@ -540,7 +583,7 @@ export default function DetailSesiScreen() {
 
   const toggleLabel = status === 'open'
     ? 'Tutup Sesi'
-    : finished
+    : finished || status === 'closed'
       ? 'Sesi Telah Berakhir'
       : notStarted
         ? `Buka Sesi (mulai ${startDisplay})`
@@ -588,14 +631,6 @@ export default function DetailSesiScreen() {
     try {
       const nextStatus = status === 'open' ? 'closed' : 'open';
       await setSessionStatus(session.id, nextStatus);
-      if (nextStatus === 'open' && session.participantIds?.length) {
-        void notifyUsers(session.participantIds, {
-          type: 'sesi_dibuka',
-          title: 'Sesi dibuka',
-          body: `Presensi ${session.courseName} (${session.className}) sudah bisa dilakukan.`,
-          sessionId: session.id,
-        }).catch(() => {});
-      }
     } catch (failure: any) {
       setError(failure?.message || firebaseErrorMessage(failure));
     } finally {
@@ -603,19 +638,7 @@ export default function DetailSesiScreen() {
     }
   }
 
-  async function executeDelete() {
-    setShowDeleteConfirm(false);
-    setBusy(true);
-    try {
-      await deleteSession(session.id);
-      router.replace('/home');
-    } catch (failure: any) {
-      setError(firebaseErrorMessage(failure));
-      setBusy(false);
-    }
-  }
-
-  const praktikanBlocked = !isParticipant || busy || attended;
+  const praktikanBlocked = !isParticipant || busy || attended || status !== 'open';
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding">
@@ -689,7 +712,18 @@ export default function DetailSesiScreen() {
               <View style={styles.errorBox}>
                 <Ionicons name="alert-circle-outline" size={18} color="#B91C1C" />
                 <Text style={styles.errorText}>{error}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setRetryVersion((value) => value + 1)}
+                >
+                  <Text style={styles.retryText}>Coba lagi</Text>
+                </Pressable>
               </View>
+            ) : null}
+            {fromCache ? (
+              <Text accessibilityLiveRegion="polite" style={styles.offlineNotice}>
+                Offline · menampilkan data tersimpan
+              </Text>
             ) : null}
 
             {isAsisten ? (
@@ -737,21 +771,15 @@ export default function DetailSesiScreen() {
                 ) : null}
 
                 <View style={styles.actionRow}>
-                  <Pressable
-                    onPress={() => setShowEditModal(true)}
-                    style={({ pressed }) => [styles.actionBtnOutline, pressed && { opacity: 0.7 }]}
-                  >
-                    <Ionicons name="pencil" size={18} color="#1B2A4E" />
-                    <Text style={styles.actionBtnTextOutline}>Edit Sesi</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setShowDeleteConfirm(true)}
-                    style={({ pressed }) => [styles.actionBtnDanger, pressed && { opacity: 0.7 }]}
-                  >
-                    <Ionicons name="trash" size={18} color="#B91C1C" />
-                    <Text style={styles.actionBtnTextDanger}>Hapus</Text>
-                  </Pressable>
+                  {status === 'upcoming' ? (
+                    <Pressable
+                      onPress={() => setShowEditModal(true)}
+                      style={({ pressed }) => [styles.actionBtnOutline, pressed && { opacity: 0.7 }]}
+                    >
+                      <Ionicons name="pencil" size={18} color="#1B2A4E" />
+                      <Text style={styles.actionBtnTextOutline}>Edit Sesi</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </View>
             ) : (
@@ -846,10 +874,26 @@ export default function DetailSesiScreen() {
                 })}
               </ScrollView>
 
-              {attendanceError ? <Text style={styles.listError}>{attendanceError}</Text> : null}
+              {attendanceError || permissionError ? (
+                <View style={styles.listErrorWrap}>
+                  {attendanceError ? <Text style={styles.listError}>{attendanceError}</Text> : null}
+                  {permissionError ? <Text style={styles.listError}>{permissionError}</Text> : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setRetryVersion((value) => value + 1)}
+                  >
+                    <Text style={styles.retryText}>Coba lagi</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
               <View style={styles.listCard}>
-                {visibleRows.length === 0 ? (
+                {attendanceLoading || permissionLoading ? (
+                  <View style={styles.recapLoading}>
+                    <ActivityIndicator size="small" color="#1B2A4E" />
+                    <Text style={styles.emptyText}>Memuat data rekap...</Text>
+                  </View>
+                ) : visibleRows.length === 0 ? (
                   <Text style={styles.emptyText}>
                     {total === 0
                       ? 'Belum ada praktikan terdaftar di sesi ini.'
@@ -858,15 +902,20 @@ export default function DetailSesiScreen() {
                 ) : (
                   visibleRows.map((row, index) => {
                     const tone = AVATAR_TONES[index % AVATAR_TONES.length];
+                    const avatar = findAvatar(row.avatarId);
                     return (
                       <View
                         key={row.key}
                         style={[styles.personRow, index > 0 && styles.personRowBorder]}
                       >
-                        <View style={[styles.personAvatar, { backgroundColor: tone.bg }]}>
-                          <Text style={[styles.personAvatarText, { color: tone.fg }]}>
-                            {initials(row.name || 'PR')}
-                          </Text>
+                        <View style={[styles.personAvatar, { backgroundColor: row.avatarColor || tone.bg }]}>
+                          {avatar ? (
+                            <AvatarArt id={avatar.id} size={44} />
+                          ) : (
+                            <Text style={[styles.personAvatarText, { color: tone.fg }]}>
+                              {initials(row.name || 'PR')}
+                            </Text>
+                          )}
                         </View>
                         <View style={{ flex: 1 }}>
                           <Text style={styles.personName} numberOfLines={1}>
@@ -875,10 +924,24 @@ export default function DetailSesiScreen() {
                           <Text style={styles.personNim}>{row.nim || '-'}</Text>
                         </View>
                         {row.status === 'hadir' ? (
-                          <View style={[styles.rowBadge, styles.badgeHadir]}>
-                            <Ionicons name="checkmark" size={12} color="#15803D" />
-                            <Text style={[styles.rowBadgeText, { color: '#15803D' }]}>
-                              {clock(row.time)}
+                          <View style={styles.attendanceTiming}>
+                            <View style={[styles.rowBadge, styles.badgeHadir]}>
+                              <Ionicons name="checkmark" size={12} color="#15803D" />
+                              <Text style={[styles.rowBadgeText, { color: '#15803D' }]}>
+                                {clock(row.time)}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.timingLabel,
+                                row.timeliness === 'late' && styles.timingLate,
+                              ]}
+                            >
+                              {row.timeliness === 'late'
+                                ? 'Terlambat'
+                                : row.timeliness === 'on_time'
+                                  ? 'Tepat waktu'
+                                  : 'Dalam proses'}
                             </Text>
                           </View>
                         ) : row.status === 'izin' ? (
@@ -917,7 +980,7 @@ export default function DetailSesiScreen() {
 
               {unmappedCount > 0 ? (
                 <Text style={styles.noteText}>
-                  {unmappedCount} peserta kelas belum punya akun sehingga belum terdaftar di sesi ini.
+                  {unmappedCount} UID peserta belum memiliki profil yang dapat ditampilkan.
                 </Text>
               ) : null}
             </View>
@@ -951,25 +1014,13 @@ export default function DetailSesiScreen() {
         onCancel={() => setShowConfirm(false)}
       />
 
-      {/* Konfirmasi hapus sesi */}
-      <ConfirmSheet
-        visible={showDeleteConfirm}
-        tone="danger"
-        icon="trash"
-        title="Hapus Sesi?"
-        message="Sesi yang dihapus tidak dapat dikembalikan. Apakah Anda yakin?"
-        confirmLabel="Ya, Hapus Sesi"
-        cancelLabel="Batal"
-        onConfirm={() => void executeDelete()}
-        onCancel={() => setShowDeleteConfirm(false)}
-      />
-
       <SessionFormModal
         visible={showEditModal}
         mode="edit"
         initialData={{
           courseName: session.courseName,
           courseCode: session.courseCode,
+          courseId: session.courseId,
           classId: session.classId || undefined,
           className: session.className,
           room: session.room,
@@ -979,23 +1030,10 @@ export default function DetailSesiScreen() {
           dateTimestamp: session.dateTimestamp,
           participantIds,
           labId: session.labId,
-          radiusM: session.radiusM,
         }}
         onClose={() => setShowEditModal(false)}
         onSubmit={async (data) => {
           await updateSession(session.id, data);
-          const scheduleFields = ['dateLabel', 'startTime', 'endTime', 'timeRange', 'room', 'labId', 'radiusM'] as const;
-          const scheduleChanged = scheduleFields.some((field) =>
-            field in data && (data as any)[field] !== (session as any)[field],
-          );
-          if (scheduleChanged && session.participantIds?.length) {
-            void notifyUsers(session.participantIds, {
-              type: 'jadwal_berubah',
-              title: 'Jadwal berubah',
-              body: `Jadwal ${session.courseName} (${session.className}) diperbarui.`,
-              sessionId: session.id,
-            }).catch(() => {});
-          }
           setShowEditModal(false);
         }}
       />
@@ -1089,7 +1127,11 @@ const styles = StyleSheet.create({
   filterChipText: { color: '#1B2A4E', fontSize: 13, fontWeight: '600' },
   filterChipTextActive: { color: '#FFFFFF' },
 
-  listError: { color: '#B91C1C', fontSize: 13, marginBottom: 10 },
+  listErrorWrap: { marginBottom: 10 },
+  listError: { color: '#B91C1C', fontSize: 13, marginBottom: 4 },
+  retryText: { color: '#1B2A4E', fontSize: 13, fontWeight: '700', paddingVertical: 6 },
+  offlineNotice: { color: '#8A5309', fontSize: 12, marginBottom: 12, textAlign: 'center' },
+  recapLoading: { alignItems: 'center', gap: 8, paddingVertical: 20 },
   listCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 24,
@@ -1110,6 +1152,9 @@ const styles = StyleSheet.create({
   personNim: { color: '#94A3B8', fontSize: 12, marginTop: 2 },
   rowBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   rowBadgeText: { fontSize: 12, fontWeight: '800' },
+  attendanceTiming: { alignItems: 'flex-end', gap: 3 },
+  timingLabel: { color: '#15803D', fontSize: 10, fontWeight: '700' },
+  timingLate: { color: '#B91C1C' },
   badgeHadir: { backgroundColor: '#E6F6EC' },
   badgeIzin: { backgroundColor: '#FEF3C7' },
   badgeBelum: { backgroundColor: '#F1F5F9' },

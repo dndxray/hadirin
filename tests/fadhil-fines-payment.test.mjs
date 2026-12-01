@@ -236,6 +236,22 @@ test('SRS-64, SRS-68, SRS-69: resume pending, webhook lunas, anti-downgrade, dan
     /tidak berhak/
   );
 
+  const pendingPayload = {
+    order_id: first.orderId,
+    status_code: '200',
+    gross_amount: '10000.00',
+    transaction_status: 'pending',
+    signature_key: signMidtrans({ orderId: first.orderId, statusCode: '200', grossAmount: '10000.00', serverKey }),
+  };
+  await handleMidtransWebhook({ db, payload: pendingPayload, serverKey });
+  const pendingEventId = `payment_${first.orderId}_pending`;
+  const pendingEvent = db.dump('notificationEvents', pendingEventId);
+  assert.equal(pendingEvent.recipientId, 'u-1');
+  assert.match(pendingEvent.body, /Lanjutkan pembayaran/);
+  const eventCountAfterPending = db.count('notificationEvents');
+  await handleMidtransWebhook({ db, payload: pendingPayload, serverKey });
+  assert.equal(db.count('notificationEvents'), eventCountAfterPending);
+
   // Webhook settlement menandai paid + success dan mempertahankan attendance tetap late
   const settlePayload = {
     order_id: first.orderId,

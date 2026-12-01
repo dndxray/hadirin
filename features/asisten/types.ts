@@ -21,9 +21,11 @@ export interface Session {
   id: string;
   courseName: string;
   courseCode?: string;
+  courseId?: string;
   kelas: string;
   className?: string;
   date: string;        // 'YYYY-MM-DD'
+  dateTimestamp?: Date | string | { toMillis(): number };
   dateLabel?: string;   // 'Kamis, 12 November 2026'
   startTime: string;   // 'HH:mm'
   endTime: string;     // 'HH:mm'
@@ -38,6 +40,13 @@ export interface Session {
   status: SessionStatus;
   description?: string;
   participantIds?: string[];
+  participantSnapshots?: {
+    uid: string;
+    name: string;
+    nim: string;
+    avatarId?: string;
+    avatarColor?: string;
+  }[];
 }
 
 export interface Attendance {
@@ -47,6 +56,7 @@ export interface Attendance {
   practitionerName: string;
   practitionerNim: string;
   checkedInAt: string | number;
+  timeliness?: 'on_time' | 'late' | null;
   status: 'PRESENT' | 'LATE';
 }
 

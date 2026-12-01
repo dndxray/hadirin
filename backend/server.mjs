@@ -8,6 +8,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 
 import { processAttendanceRecord } from './src/attendance-processor.mjs';
+import { startNotificationWorker } from './src/notification-worker.mjs';
 import { createOrResumeCheckout, handleMidtransWebhook } from './src/payment-processor.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -248,6 +249,8 @@ if (isDirectRun) {
   const server = http.createServer(
     createBackendHandler({ db, adminAuth, midtransConfig, fineAmountIdr })
   );
+  const stopNotifications = startNotificationWorker(db);
+  server.on('close', stopNotifications);
 
   server.listen(port, () => {
     console.log(`[Hadirin Backend] Berjalan di http://localhost:${port} (Midtrans: ${midtransConfig.isProduction ? 'production' : 'sandbox'})`);
