@@ -396,9 +396,25 @@ service cloud.firestore {
 
     // --- KOLEKSI DENDA (Fadhil - Sesuai Scope Aslab) ---
     match /fineBills/{billId} {
-      allow read: if isAslabFor(resource.data.courseId)
+      allow get: if isAslabFor(resource.data.courseId)
+                  || isAsprakApproved()
+                  || (isPraktikan() && (resource == null || resource.data.practitionerId == request.auth.uid));
+      allow list: if isAslabFor(resource.data.courseId)
                   || isAsprakApproved()
                   || (isPraktikan() && resource.data.practitionerId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // --- KOLEKSI PERCOBAAN PEMBAYARAN MIDTRANS (Fadhil) ---
+    match /paymentAttempts/{orderId} {
+      allow get: if signedIn() && (resource == null || resource.data.practitionerId == request.auth.uid);
+      allow list: if signedIn() && resource.data.practitionerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    // --- KOLEKSI EVENT NOTIFIKASI ---
+    match /notificationEvents/{eventId} {
+      allow read: if signedIn() && resource.data.recipientId == request.auth.uid;
       allow write: if false;
     }
 
