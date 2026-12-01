@@ -103,6 +103,25 @@ test('SRS-28: rules menolak presensi tanpa lokasi dan menghitung radius sendiri'
   await assertSucceeds(setDoc(ref, attendance()));
 });
 
+test('SRS-60: waktu server membatasi presensi dan sesi legacy ditolak aman', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    const store = context.firestore();
+    await setDoc(doc(store, 'sessions', 'not-started-open'), sessionDoc('open', HOUR, 2 * HOUR));
+    const legacy = sessionDoc('open', -HOUR, HOUR);
+    delete legacy.scheduledStartAt;
+    delete legacy.scheduledEndAt;
+    await setDoc(doc(store, 'sessions', 'legacy-open'), legacy);
+  });
+
+  await assertFails(setDoc(doc(db(), 'attendance', 'expired-open_caesar'), attendance('caesar', 'expired-open')));
+  await assertFails(setDoc(doc(db(), 'attendance', 'not-started-open_caesar'), attendance('caesar', 'not-started-open')));
+  await assertFails(setDoc(doc(db(), 'attendance', 'legacy-open_caesar'), attendance('caesar', 'legacy-open')));
+  await assertFails(setDoc(
+    doc(db(), 'permissionRequests', 'expired-open_caesar'),
+    permission('caesar', 'expired-open'),
+  ));
+});
+
 test('SRS-28: lokasi lama, masa depan, akurasi buruk dan lab palsu ditolak server', async () => {
   const ref = doc(db(), 'attendance', 'open_caesar');
   for (const location of [
@@ -157,10 +176,10 @@ test('SRS-31: kode QR tidak melewati status, radius, maupun antiduplikasi', asyn
 });
 
 test('SRS-30: push token hanya dapat ditulis pemilik profil dengan bentuk list terbatas', async () => {
-  await assertSucceeds(updateDoc(doc(db(), 'users', 'caesar'), { expoPushTokens: ['ExpoPushToken[test_token_123456]'] }));
-  await assertFails(updateDoc(doc(db('other'), 'users', 'caesar'), { expoPushTokens: ['ExpoPushToken[foreign_token_1234]'] }));
-  await assertFails(updateDoc(doc(db(), 'users', 'caesar'), { expoPushTokens: 'not-a-list' }));
-  await assertFails(updateDoc(doc(db(), 'users', 'caesar'), { expoPushTokens: Array(21).fill('too-many') }));
+  await assertSucceeds(updateDoc(doc(db(), 'users', 'caesar'), { fcmTokens: ['f'.repeat(120)] }));
+  await assertFails(updateDoc(doc(db('other'), 'users', 'caesar'), { fcmTokens: ['g'.repeat(120)] }));
+  await assertFails(updateDoc(doc(db(), 'users', 'caesar'), { fcmTokens: 'not-a-list' }));
+  await assertFails(updateDoc(doc(db(), 'users', 'caesar'), { fcmTokens: Array(21).fill('too-many') }));
 });
 
 test('akun lama melengkapi NIM string sekali; angka nol awal dipertahankan', async () => {
@@ -451,6 +470,48 @@ test('SRS-61: Aslab hanya membaca sesi mata kuliah dalam scope-nya', async () =>
   await assertFails(updateDoc(doc(db('aslab-ppk'), 'sessions', 'upcoming'), { room: 'Diretas' }));
 });
 
+test('SRS-61: penempatan dibatasi ke pemilik, Aslab terscope, dan lab Asprak aktif', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    const store = context.firestore();
+    await setDoc(doc(store, 'labAssignments', 'ppk_praktikan_caesar'), {
+      uid: 'caesar', role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-a',
+    });
+    await setDoc(doc(store, 'labAssignments', 'ppk_praktikan_other'), {
+      uid: 'other', role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-b',
+    });
+    await setDoc(doc(store, 'assignmentMoves', 'ppk_move'), {
+      uid: 'caesar', role: 'praktikan', courseId: 'ppk', fromLabId: 'lab-a', toLabId: 'lab-b',
+    });
+    await setDoc(doc(store, 'assignmentMoves', 'basdat_move'), {
+      uid: 'other', role: 'praktikan', courseId: 'basdat', fromLabId: 'lab-c', toLabId: 'lab-d',
+    });
+  });
+
+  await assertSucceeds(getDoc(doc(db('assistant'), 'labAssignments', 'ppk_asprak_assistant')));
+  await assertSucceeds(getDoc(doc(db('assistant'), 'labAssignments', 'ppk_praktikan_caesar')));
+  await assertFails(getDoc(doc(db('assistant'), 'labAssignments', 'ppk_praktikan_other')));
+  await assertSucceeds(getDoc(doc(db('caesar'), 'labAssignments', 'ppk_praktikan_caesar')));
+  await assertFails(getDoc(doc(db('outsider'), 'labAssignments', 'ppk_praktikan_caesar')));
+  await assertSucceeds(getDoc(doc(db('aslab-ppk'), 'assignmentMoves', 'ppk_move')));
+  await assertFails(getDoc(doc(db('aslab-ppk'), 'assignmentMoves', 'basdat_move')));
+  await assertSucceeds(getDoc(doc(db('caesar'), 'assignmentMoves', 'ppk_move')));
+  await assertFails(getDoc(doc(db('outsider'), 'assignmentMoves', 'ppk_move')));
+
+  const scopedRoster = await assertSucceeds(getDocs(query(
+    collection(db('assistant'), 'labAssignments'),
+    where('role', '==', 'praktikan'),
+    where('courseId', '==', 'ppk'),
+    where('labId', '==', 'lab-a'),
+  )));
+  assert.equal(scopedRoster.size, 1);
+  await assertFails(getDocs(query(
+    collection(db('assistant'), 'labAssignments'),
+    where('role', '==', 'praktikan'),
+    where('courseId', '==', 'ppk'),
+  )));
+  await assertFails(getDocs(collection(db('outsider'), 'labAssignments')));
+});
+
 test('SRS-61: rekap presensi dan izin hanya terbaca oleh penanggung jawab sesi', async () => {
   await seedOwnership();
   await assertSucceeds(getDoc(doc(db('assistant'), 'attendance', 'owned-open_caesar')));
@@ -460,6 +521,9 @@ test('SRS-61: rekap presensi dan izin hanya terbaca oleh penanggung jawab sesi',
   assert.equal(rekap.size, 1);
   await assertFails(getDocs(query(collection(db('assistant'), 'attendance'), where('sessionId', '==', 'foreign-open'))));
   await assertFails(getDocs(collection(db('assistant'), 'attendance')));
+  await assertFails(getDoc(doc(db('assistant'), 'fineBills', 'existing-bill')));
+  await assertSucceeds(getDoc(doc(db('aslab-ppk'), 'fineBills', 'existing-bill')));
+  await assertSucceeds(getDoc(doc(db('caesar'), 'fineBills', 'existing-bill')));
 });
 
 test('SRS-61: query izin per sesi dengan "in" (dipakai subscribePermissionRequests)', async () => {
