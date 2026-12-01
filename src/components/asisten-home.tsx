@@ -57,21 +57,29 @@ export function AsistenHome() {
 
   const [classes, setClasses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    if (!profile?.uid) return;
     const qSessions = query(collection(db, 'sessions'));
     const unsubSessions = onSnapshot(
       qSessions,
       (snapshot) => {
         const classData = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
         setClasses(classData);
+        setLoadError(null);
         setLoading(false);
         void syncSessionStatuses(classData);
       },
-      (error) => {
-        console.error('Gagal load sesi:', error);
+      (error: any) => {
+        if (__DEV__) console.warn('Gagal load sesi:', error?.code || error?.message);
+        setLoadError(
+          error?.code === 'permission-denied'
+            ? 'Akses membaca daftar sesi ditolak oleh Firestore Rules. Pastikan akun sudah disetujui dan firestore.rules sudah di-deploy.'
+            : 'Gagal memuat daftar sesi. Periksa koneksi lalu coba lagi.'
+        );
         setLoading(false);
       }
     );
@@ -79,7 +87,7 @@ export function AsistenHome() {
     return () => {
       unsubSessions();
     };
-  }, []);
+  }, [profile?.uid]);
 
   // Hitung ulang tiap menit supaya status dan pergantian hari ikut ter-update
   useEffect(() => {
@@ -220,6 +228,10 @@ export function AsistenHome() {
 
           {loading ? (
             <ActivityIndicator size="large" color={authColors.navy} style={{ marginTop: 20 }} />
+          ) : loadError ? (
+            <View style={styles.emptyWrap}>
+              <Text style={[styles.emptyText, { color: authColors.danger }]}>{loadError}</Text>
+            </View>
           ) : today.length === 0 ? (
             <View style={styles.emptyWrap}>
               <Text style={styles.emptyText}>

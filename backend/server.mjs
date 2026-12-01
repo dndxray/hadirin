@@ -8,7 +8,11 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 
 import { processAttendanceRecord } from './src/attendance-processor.mjs';
-import { createOrResumeCheckout, handleMidtransWebhook } from './src/payment-processor.mjs';
+import {
+  createOrResumeCheckout,
+  handleMidtransWebhook,
+  syncBillPaymentStatus,
+} from './src/payment-processor.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -182,31 +186,14 @@ export function createBackendHandler({ db, adminAuth, midtransConfig, fineAmount
           sendJson(res, 400, { error: 'ID tagihan wajib diisi.' });
           return;
         }
-        const billSnap = await db.collection('fineBills').doc(billId).get();
-        if (!billSnap.exists) {
-          sendJson(res, 404, { error: 'Tagihan tidak ditemukan.' });
-          return;
-        }
-        const bill = billSnap.data();
-        if (bill.practitionerId !== decoded.uid) {
-          sendJson(res, 403, { error: 'Kamu tidak berhak melihat tagihan ini.' });
-          return;
-        }
-        let activeAttempt = null;
-        if (bill.activeOrderId) {
-          const attemptSnap = await db.collection('paymentAttempts').doc(bill.activeOrderId).get();
-          if (attemptSnap.exists) {
-            activeAttempt = attemptSnap.data();
-          }
-        }
-        sendJson(res, 200, {
+        const statusResult = await syncBillPaymentStatus({
+          db,
+          uid: decoded.uid,
           billId,
-          status: bill.status,
-          latestPaymentStatus: bill.latestPaymentStatus ?? null,
-          activeOrderId: bill.activeOrderId ?? null,
-          paidOrderId: bill.paidOrderId ?? null,
-          activeAttempt,
+          midtransConfig,
+          clock: activeClock,
         });
+        sendJson(res, 200, statusResult);
         return;
       }
 

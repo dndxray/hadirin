@@ -43,6 +43,7 @@ example
 /android
 
 .env
+backend/.env
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
