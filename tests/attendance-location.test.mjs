@@ -46,7 +46,7 @@ test('presensi mensyaratkan open dan evidence lokasi', () => {
   assert.throws(() => api.validateCheckIn(session, lab, undefined, now));
   assert.throws(() => api.validateCheckIn(session, lab, { ...evidence, position: { ...position, latitude: 1 } }, now));
 });
-test('presensi mengikuti jadwal dan tetap menghormati penutupan manual', () => {
+test('presensi mewajibkan pembukaan Asprak, jadwal aktif, dan menghormati penutupan manual', () => {
   const scheduled = {
     ...session, dateLabel: 'Selasa, 15 Januari 2030', startTime: '11.00', endTime: '12.00',
   };
@@ -58,7 +58,8 @@ test('presensi mengikuti jadwal dan tetap menghormati penutupan manual', () => {
   );
 
   assert.throws(() => checkIn('open', before), /belum dibuka/);
-  assert.equal(checkIn('upcoming', during).inside, true);
+  assert.throws(() => checkIn('upcoming', during), /belum dibuka/);
+  assert.equal(checkIn('open', during).inside, true);
   assert.throws(() => checkIn('closed', during), /sudah ditutup/);
   assert.throws(() => checkIn('open', after), /sudah ditutup/);
 });

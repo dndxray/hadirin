@@ -19,7 +19,6 @@ import { useLabs } from '../../../src/hooks/use-labs';
 import {
   ClassData,
   subscribeAsprakClasses,
-  subscribeClasses,
 } from '../../../src/lib/classes';
 import {
   resolveParticipantUids,
@@ -83,11 +82,25 @@ export function SessionFormModal({
   onSubmit,
 }: SessionFormModalProps) {
   const { profile } = useAuth();
-  const [classes, setClasses] = useState<ClassData[]>([]);
+  const [classesAttempt, setClassesAttempt] = useState(0);
+  const [classesResult, setClassesResult] = useState<{
+    key: string;
+    items: ClassData[];
+    error: string | null;
+  } | null>(null);
+  const uid = profile?.uid;
+  const classesKey = uid + ':' + classesAttempt;
+  const currentClassesResult = classesResult?.key === classesKey ? classesResult : null;
+  const classes = currentClassesResult?.items ?? [];
+  const classesLoading = Boolean(uid) && !currentClassesResult;
+  const classesError = uid
+    ? currentClassesResult?.error ?? null
+    : 'Akun Asprak tidak tersedia. Masuk kembali lalu coba lagi.';
   const { labs, status: labsStatus } = useLabs();
 
   const [courseName, setCourseName] = useState('');
   const [courseCode, setCourseCode] = useState('');
+  const [courseId, setCourseId] = useState('');
   const [classId, setClassId] = useState('');
   const [className, setClassName] = useState('');
   const [room, setRoom] = useState('');
@@ -120,27 +133,26 @@ export function SessionFormModal({
   const savedCount = useRef(0);
 
   useEffect(() => {
-    if (!profile?.uid) {
-      const unsubClasses = subscribeClasses(
-        (items) => setClasses(items),
-        () => {}
-      );
-      return () => unsubClasses();
-    }
-
-    const unsubAsprak = subscribeAsprakClasses(
-      profile.uid,
-      ({ classes: items }) => setClasses(items),
-      () => {
-        subscribeClasses((items) => setClasses(items), () => {});
-      }
+    if (!uid) return;
+    return subscribeAsprakClasses(
+      uid,
+      ({ classes: items }) => {
+        setClassesResult({ key: classesKey, items, error: null });
+      },
+      (error) => {
+        setClassesResult({
+          key: classesKey,
+          items: [],
+          error: error.message || 'Gagal memuat penempatan Asprak.',
+        });
+      },
     );
-    return () => unsubAsprak();
-  }, [profile?.uid]);
+  }, [uid, classesKey]);
 
   const resetFormFromInitial = () => {
     setCourseName(initialData?.courseName || '');
     setCourseCode(initialData?.courseCode || '');
+    setCourseId(initialData?.courseId || '');
     setClassId(initialData?.classId || '');
     setClassName(initialData?.className || '');
     setRoom(initialData?.room || '');
@@ -191,7 +203,13 @@ export function SessionFormModal({
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const selectedLab = labs.find((lab) => lab.id === labId);
+  const allowedLabIds = new Set(
+    classes
+      .filter((item) => !courseId || item.courseId === courseId)
+      .flatMap((item) => item.assignedLabIds),
+  );
+  const availableLabs = labs.filter((lab) => lab.courseId === courseId && allowedLabIds.has(lab.id));
+  const selectedLab = availableLabs.find((lab) => lab.id === labId);
 
   const parsedRepeat = parseInt(repeatCount, 10) || 0;
   const repeatValid = parsedRepeat >= MIN_REPEAT && parsedRepeat <= MAX_REPEAT;
@@ -236,11 +254,14 @@ export function SessionFormModal({
     setCourseName(course);
     const available = classes.filter((c) => (c.courseName || c.course) === course);
     const firstCourseId = available[0]?.courseId ?? '';
+    setCourseId(firstCourseId);
     setCourseCode(firstCourseId ? firstCourseId.toUpperCase() : '');
 
     if (available.length > 0) {
       setClassName('');
       setClassId('');
+      setLabId('');
+      setRoom('');
       setParticipantIds([]);
       setMapping(null);
     }
@@ -249,18 +270,22 @@ export function SessionFormModal({
   const handleSelectClass = async (c: ClassData) => {
     setClassName(c.name);
     setClassId(c.id);
+    setCourseId(c.courseId);
     if (c.courseId) {
       setCourseCode(c.courseId.toUpperCase());
     }
 
-    let effectiveLabId = labId;
+    let effectiveLabId = c.assignedLabIds.includes(labId) ? labId : '';
     if (!effectiveLabId && c.assignedLabIds?.length === 1) {
-      const assignedLab = labs.find((l) => l.id === c.assignedLabIds[0]);
+      const assignedLab = labs.find((l) => l.id === c.assignedLabIds[0] && l.courseId === c.courseId);
       if (assignedLab) {
         effectiveLabId = assignedLab.id;
         setLabId(assignedLab.id);
         setRoom(assignedLab.name);
       }
+    } else if (!effectiveLabId) {
+      setLabId('');
+      setRoom('');
     }
 
     await applyClassParticipants(c, effectiveLabId);
@@ -362,6 +387,7 @@ export function SessionFormModal({
         await onSubmit({
           courseName: courseName.trim(),
           courseCode: courseCode.trim(),
+          courseId,
           classId: classId || undefined,
           className: className.trim(),
           dateLabel: formatIndonesianDate(sessionDate),
@@ -439,8 +465,8 @@ export function SessionFormModal({
       emptyPickerMessage =
         labsStatus === 'loading'
           ? 'Memuat daftar laboratorium...'
-          : 'Daftar laboratorium belum tersedia. Periksa koneksi atau tambahkan lab.';
-      options = labs.map((l) => ({
+          : 'Belum ada laboratorium yang ditugaskan untuk mata kuliah ini.';
+      options = availableLabs.map((l) => ({
         label: l.name,
         value: l.id,
         onPress: () => {
@@ -543,9 +569,28 @@ export function SessionFormModal({
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
+            {classesError ? (
+              <View style={styles.mappingError}>
+                <Text style={styles.mappingText}>{classesError}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setClassesAttempt((attempt) => attempt + 1)}
+                  style={styles.retryButton}
+                >
+                  <Text style={styles.retryButtonText}>Coba lagi</Text>
+                </Pressable>
+              </View>
+            ) : classesLoading ? (
+              <Text style={styles.mappingText}>Memuat kelas dan penempatan Asprak...</Text>
+            ) : null}
+
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>Mata Kuliah</Text>
-              <Pressable style={styles.dropdownInput} onPress={() => setActivePicker('course')}>
+              <Pressable
+                style={styles.dropdownInput}
+                onPress={() => setActivePicker('course')}
+                disabled={classesLoading || !!classesError}
+              >
                 <Text style={[styles.dropdownInputText, !courseName && { color: '#94A3B8' }]}>
                   {courseName || 'Pilih Mata Kuliah'}
                 </Text>
@@ -587,7 +632,11 @@ export function SessionFormModal({
 
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>Laboratorium (Ruangan dan Lokasi Presensi)</Text>
-              <Pressable style={styles.dropdownInput} onPress={() => setActivePicker('lab')}>
+              <Pressable
+                style={styles.dropdownInput}
+                onPress={() => setActivePicker('lab')}
+                disabled={!courseId || !classId || labsStatus !== 'ready'}
+              >
                 <Text style={[styles.dropdownInputText, !selectedLab && { color: '#94A3B8' }]}>
                   {selectedLab?.name ||
                     (room ? `${room} (pilih lab untuk memperbarui)` : 'Pilih Laboratorium')}
@@ -843,6 +892,9 @@ const styles = StyleSheet.create({
   dropdownInputText: { fontSize: 14, color: '#1B2A4E', fontWeight: '500', flexShrink: 1 },
   multilineInput: { minHeight: 70, textAlignVertical: 'top' },
   mappingText: { fontSize: 12, color: '#15803D', marginTop: 8, fontWeight: '600' },
+  mappingError: { marginBottom: 14, padding: 12, borderRadius: 12, backgroundColor: '#FEF2F2' },
+  retryButton: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, backgroundColor: '#1B2A4E' },
+  retryButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   radiusRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   radiusInput: {
     flex: 1,

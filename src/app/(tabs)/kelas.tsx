@@ -16,16 +16,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AuthError, authColors } from '@/components/auth-ui';
 import { BackButton } from '@/components/back-button';
+import { ProfileAvatar } from '@/components/profile-avatar';
 import { BottomTabInset } from '@/constants/theme';
 import { useApp } from '@/context/app-context';
 import { subscribeAsprakClasses, type ClassData } from '@/lib/classes';
-
-const AVATARS = [
-  { bg: '#FDE7D6', fg: '#C2410C' },
-  { bg: '#DCE6FB', fg: '#1D4ED8' },
-  { bg: '#DDF3E4', fg: '#15803D' },
-  { bg: '#EBDDF7', fg: '#7E22CE' },
-];
 
 function initials(text: string) {
   return (
@@ -298,27 +292,25 @@ export default function KelasScreen() {
                 : 'Tidak ada praktikan yang cocok dengan pencarian.'}
             </Text>
           ) : (
-            filteredParticipants.map((p, i) => {
-              const color = AVATARS[i % AVATARS.length];
-              return (
-                <View key={`${p.uid ?? p.nim}-${i}`} style={styles.participantRow}>
-                  <View style={[styles.participantAvatar, { backgroundColor: color.bg }]}>
-                    <Text style={[styles.participantAvatarText, { color: color.fg }]}>
-                      {initials(p.name)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.participantName}>{p.name}</Text>
-                    <Text style={styles.participantNim}>{p.nim}</Text>
-                  </View>
-                  {p.labName ? (
-                    <View style={styles.labTag}>
-                      <Text style={styles.labTagText}>{p.labName}</Text>
-                    </View>
-                  ) : null}
+            filteredParticipants.map((p, i) => (
+              <View key={`${p.uid ?? p.nim}-${i}`} style={styles.participantRow}>
+                <ProfileAvatar
+                  avatarId={p.avatarId}
+                  color={p.avatarColor}
+                  name={p.name}
+                  size={38}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.participantName}>{p.name}</Text>
+                  <Text style={styles.participantNim}>{p.nim}</Text>
                 </View>
-              );
-            })
+                {p.labName ? (
+                  <View style={styles.labTag}>
+                    <Text style={styles.labTagText}>{p.labName}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ))
           )}
         </ScrollView>
 
@@ -526,14 +518,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: authColors.border,
   },
-  participantAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  participantAvatarText: { fontWeight: '800', fontSize: 12 },
   participantName: { color: authColors.ink, fontWeight: '700' },
   participantNim: { color: authColors.muted, fontSize: 12, marginTop: 1 },
   labTag: {

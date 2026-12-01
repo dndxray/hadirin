@@ -1,4 +1,3 @@
-import { SessionEnrollment } from '@/components/session-enrollment';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -45,7 +44,6 @@ export default function SessionDetailScreen() {
     openSession,
     closeSession,
     updateSession,
-    deleteSession,
     loading,
   } = useAsisten();
 
@@ -56,7 +54,6 @@ export default function SessionDetailScreen() {
 
   const [showConfirmOpen, setShowConfirmOpen] = useState(false);
   const [showConfirmClose, setShowConfirmClose] = useState(false);
-  const [showConfirmDelete, setShowConfirmDelete] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
@@ -162,20 +159,6 @@ export default function SessionDetailScreen() {
     await updateSession(session.id, input);
   };
 
-  const handleDeleteSession = async () => {
-    if (!session || busy) return;
-    setBusy(true);
-    try {
-      await deleteSession(session.id);
-      setShowConfirmDelete(false);
-      router.back();
-    } catch (err: any) {
-      setActionError(err.message || 'Gagal menghapus sesi');
-      setShowConfirmDelete(false);
-      setBusy(false);
-    }
-  };
-
   if (loading && !session) {
     return (
       <View style={[styles.container, styles.center]}>
@@ -272,24 +255,17 @@ export default function SessionDetailScreen() {
           ) : null}
         </View>
 
-        <View style={styles.manageRow}>
-          <Pressable
-            style={styles.manageButton}
-            onPress={() => setShowEditModal(true)}
-          >
-            <Text style={styles.manageButtonText}>✏️ Ubah Jadwal</Text>
-          </Pressable>
-
-          <Pressable
-            style={[styles.manageButton, styles.deleteButtonOutline]}
-            onPress={() => setShowConfirmDelete(true)}
-          >
-            <Text style={styles.deleteButtonText}>🗑️ Hapus Sesi</Text>
-          </Pressable>
-        </View>
+        {isSessionUpcoming(session.status) ? (
+          <View style={styles.manageRow}>
+            <Pressable
+              style={styles.manageButton}
+              onPress={() => setShowEditModal(true)}
+            >
+              <Text style={styles.manageButtonText}>✏️ Ubah Jadwal</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </View>
-
-      <SessionEnrollment classId={(session as any).classId} />
 
       {actionError ? (
         <View style={styles.errorBanner}>
@@ -453,22 +429,13 @@ export default function SessionDetailScreen() {
         onCancel={() => !busy && setShowConfirmClose(false)}
       />
 
-      <ConfirmModal
-        visible={showConfirmDelete}
-        title="Hapus Sesi Praktikum"
-        message={`Apakah Anda yakin ingin menghapus sesi ${session.courseName} (${displayKelas})? Aksi ini tidak dapat dibatalkan.`}
-        confirmLabel={busy ? 'Menghapus...' : 'Hapus Sesi'}
-        confirmColor="red"
-        onConfirm={handleDeleteSession}
-        onCancel={() => !busy && setShowConfirmDelete(false)}
-      />
-
       <SessionFormModal
         visible={showEditModal}
         mode="edit"
         initialData={{
           courseName: session.courseName,
           courseCode: session.courseCode,
+          courseId: session.courseId,
           className: displayKelas,
           classId: (session as any).classId,
           dateLabel: displayDate,

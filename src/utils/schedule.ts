@@ -30,9 +30,27 @@ export function weekRangeLabel(start: Date, end: Date) {
 
 /** Waktu sesi dalam milidetik (dari field `date` / `dateTimestamp` Firestore), atau null. */
 export function sessionMs(s: any): number | null {
-  const ts = s.date ?? s.dateTimestamp;
-  const ms = ts?.toMillis?.();
-  return typeof ms === 'number' ? ms : null;
+  const value = s.dateTimestamp ?? s.date;
+  const timestampMs = value?.toMillis?.();
+  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs)) return timestampMs;
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : null;
+
+  if (typeof value === 'string') {
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (dateOnly) {
+      const localDate = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+      return localDate.getFullYear() === Number(dateOnly[1])
+        && localDate.getMonth() === Number(dateOnly[2]) - 1
+        && localDate.getDate() === Number(dateOnly[3])
+        ? localDate.getTime()
+        : null;
+    }
+
+    const parsedMs = Date.parse(value);
+    return Number.isFinite(parsedMs) ? parsedMs : null;
+  }
+
+  return null;
 }
 
 /** Awal hari (00:00) dari sebuah waktu. */

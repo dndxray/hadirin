@@ -54,9 +54,22 @@ export async function recordParticipation(sessionId: string, reason?: string, ev
       if (liveStatus !== 'open') throw new Error('Sesi sudah ditutup. Presensi tidak dapat dilakukan lagi.');
       if (!isDocumentId(session.labId)) throw new Error('Laboratorium sesi belum diatur. Hubungi asisten.');
       if (!evidence) throw new Error('Lokasi perangkat wajib diperiksa sebelum presensi.');
-      const labDoc = await transaction.get(doc(database, 'labs', session.labId));
-      if (!labDoc.exists()) throw new Error('Laboratorium sesi tidak ditemukan. Hubungi asisten.');
-      const lab = readLab(labDoc.id, labDoc.data());
+      let lab: ReturnType<typeof readLab>;
+      if (session.labSnapshot) {
+        lab = readLab(session.labId, {
+            courseId: session.labSnapshot.courseId || session.courseId,
+            name: session.labSnapshot.name,
+            locationLabel: session.labSnapshot.locationLabel,
+            latitude: session.labSnapshot.latitude,
+            longitude: session.labSnapshot.longitude,
+            radiusMeters: session.labSnapshot.radiusMeters,
+            graceMinutes: session.labSnapshot.graceMinutes,
+          });
+      } else {
+        const labDoc = await transaction.get(doc(database, 'labs', session.labId));
+        if (!labDoc.exists()) throw new Error('Laboratorium sesi tidak ditemukan. Hubungi asisten.');
+        lab = readLab(labDoc.id, labDoc.data());
+      }
       validateCheckIn(live, lab, evidence);
       const { position, method } = evidence;
       transaction.set(attendanceRef, {

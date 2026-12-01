@@ -220,6 +220,10 @@ async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
       throw err;
     }
 
+    const eventId = `payment_${orderId}_${mappedStatus}`;
+    const eventRef = db.collection('notificationEvents').doc(eventId);
+    const eventSnap = await transaction.get(eventRef);
+
     // SRS-69: Notifikasi gagal yang terlambat tidak boleh menurunkan status tagihan yang sudah lunas
     if (bill.status === 'paid' && mappedStatus !== 'success') {
       transaction.update(attemptRef, {
@@ -238,9 +242,6 @@ async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
     }
 
     // Idempoten: jika attempt sudah di status yang sama dan tagihan sudah sinkron, tidak perlu memicu event ulang
-    const alreadySameState = attempt.status === mappedStatus &&
-      (mappedStatus !== 'success' || bill.status === 'paid');
-
     transaction.update(attemptRef, {
       status: mappedStatus,
       gatewayStatus: String(payload.transaction_status || ''),
@@ -272,9 +273,7 @@ async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
       });
     }
 
-    if (!alreadySameState) {
-      const eventId = `payment_${orderId}_${mappedStatus}`;
-      const eventRef = db.collection('notificationEvents').doc(eventId);
+    if (!eventSnap.exists) {
       const courseLabel = bill.session?.courseName || 'Praktikum';
       const copy = mappedStatus === 'success'
         ? {
@@ -288,7 +287,7 @@ async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
           }
         : {
             title: 'Menunggu Pembayaran Denda',
-            body: `Instruksi pembayaran denda ${courseLabel} menunggu penyelesaian.`,
+            body: `Pembayaran denda ${courseLabel} belum selesai. Lanjutkan pembayaran melalui detail tagihan.`,
           };
 
       transaction.set(

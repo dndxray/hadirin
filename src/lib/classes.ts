@@ -19,6 +19,8 @@ export type Participant = {
   uid?: string;
   nim: string;
   name: string;
+  avatarId?: string;
+  avatarColor?: string;
   labId?: string;
   labName?: string;
 };
@@ -80,7 +82,10 @@ export function subscribeAsprakClasses(
 
   let courseMap = new Map<string, string>();
   let labMap = new Map<string, string>();
-  let userMap = new Map<string, { name: string; nim: string }>();
+  let userMap = new Map<
+    string,
+    { name: string; nim: string; avatarId?: string; avatarColor?: string }
+  >();
 
   let rawClasses: { id: string; name: string; courseId: string; legacyCourse: string; room: string }[] = [];
   let myAsprakAssignments: { courseId: string; labId: string }[] = [];
@@ -118,6 +123,8 @@ export function subscribeAsprakClasses(
               uid: p.uid,
               nim: u?.nim || '-',
               name: u?.name || 'Praktikan',
+              avatarId: u?.avatarId,
+              avatarColor: u?.avatarColor,
               labId: p.labId,
               labName: labMap.get(p.labId) ?? p.labId,
             };
@@ -167,6 +174,8 @@ export function subscribeAsprakClasses(
           {
             name: String(d.data().name ?? 'Praktikan'),
             nim: String(d.data().nim ?? '-'),
+            ...(typeof d.data().avatarId === 'string' ? { avatarId: d.data().avatarId } : {}),
+            ...(typeof d.data().avatarColor === 'string' ? { avatarColor: d.data().avatarColor } : {}),
           },
         ]),
       );

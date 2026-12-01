@@ -11,7 +11,14 @@ test('payload notifikasi hanya mengarah ke route yang diizinkan dan pemilik yang
     { pathname: '/presensi', params: { sessionId: 'sesi-a' } });
   assert.deepEqual(routing.notificationTarget({ type: 'session_updated', recipientId: uid, sessionId: 'sesi-a' }, uid),
     { pathname: '/presensi', params: { sessionId: 'sesi-a' } });
-  assert.deepEqual(routing.notificationTarget({ type: 'permission_decided', recipientId: uid }, uid), { pathname: '/explore' });
+  assert.deepEqual(routing.notificationTarget({ type: 'permission_decided', recipientId: uid }, uid), { pathname: '/riwayat-izin' });
+  for (const type of ['fine_bill_created', 'payment_pending', 'payment_success', 'payment_failed']) {
+    assert.deepEqual(
+      routing.notificationTarget({ type, recipientId: uid, billId: 'bill-a' }, uid),
+      { pathname: '/tagihan/[billId]', params: { billId: 'bill-a' } },
+    );
+    assert.equal(routing.notificationTarget({ type, recipientId: 'other', billId: 'bill-a' }, uid), null);
+  }
   for (const data of [undefined, {}, { type: 'session_opened', recipientId: 'other', sessionId: 'sesi-a' },
     { type: 'session_opened', recipientId: uid, sessionId: '../profil' }, { type: 'unknown', recipientId: uid, url: 'https://evil.test' }]) {
     assert.equal(routing.notificationTarget(data, uid), null);

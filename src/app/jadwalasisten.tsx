@@ -2,12 +2,10 @@ import { AsistenSessionCard } from '@/components/asisten-session-card';
 import { authColors } from '@/components/auth-ui';
 import { BackButton } from '@/components/back-button';
 import { useAuth } from '@/context/auth-context';
-import { db } from '@/lib/firebase';
-import { createSession } from '@/services/assistant-service';
+import { createSession, subscribeAssistantSessions } from '@/services/assistant-service';
 import { sessionMs } from '@/utils/schedule';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter } from 'expo-router';
-import { collection, onSnapshot, query } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -61,25 +59,44 @@ export default function JadwalAsistenScreen() {
   const { profile } = useAuth();
 
   const [sessions, setSessions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sessionsOwner, setSessionsOwner] = useState<string | null>(null);
+  const [cacheState, setCacheState] = useState<{ uid: string; fromCache: boolean } | null>(null);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [loadErrorState, setLoadErrorState] = useState<{ uid: string; error: string } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [weekOffset, setWeekOffset] = useState(0);
   const [tick, setTick] = useState(0);
   const [showAddModal, setShowAddModal] = useState(false);
 
+  const uid = profile?.uid ?? '';
+  const currentLoadKey = `${uid}:${loadAttempt}`;
+  const loading = !!uid && loadedKey !== currentLoadKey;
+  const loadError = uid
+    ? loadErrorState?.uid === uid
+      ? loadErrorState.error
+      : null
+    : 'Akun Asprak tidak tersedia. Masuk kembali lalu coba lagi.';
+  const currentSessions = sessionsOwner === uid ? sessions : [];
+  const fromCache = cacheState?.uid === uid && cacheState.fromCache;
+
   useEffect(() => {
-    const unsubscribe = onSnapshot(
-      query(collection(db, 'sessions')),
-      (snapshot) => {
-        setSessions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setLoading(false);
+    if (!uid) return;
+    const unsubscribe = subscribeAssistantSessions(
+      uid,
+      (items, cached) => {
+        setSessions(items);
+        setSessionsOwner(uid);
+        setLoadedKey(currentLoadKey);
+        setCacheState({ uid, fromCache: cached });
+        setLoadErrorState(null);
       },
       (error) => {
-        console.error('Gagal load sesi:', error);
-        setLoading(false);
-      }
+        setLoadedKey(currentLoadKey);
+        setLoadErrorState({ uid, error: `Gagal memuat jadwal sesi: ${error.message}` });
+      },
     );
     return () => unsubscribe();
-  }, []);
+  }, [uid, currentLoadKey]);
 
   // Hitung ulang tiap menit supaya penanda "Hari ini" dan status sesi tetap akurat
   useEffect(() => {
@@ -99,7 +116,7 @@ export default function JadwalAsistenScreen() {
     });
 
     const noDate: any[] = [];
-    for (const session of sessions) {
+    for (const session of currentSessions) {
       const ms = sessionMs(session);
       if (ms === null) {
         noDate.push(session);
@@ -123,7 +140,7 @@ export default function JadwalAsistenScreen() {
       total: sections.reduce((sum, s) => sum + s.sessions.length, 0),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, weekOffset, tick]);
+  }, [currentSessions, weekOffset, tick]);
 
   const goBack = () => {
     if (router.canGoBack()) router.back();
@@ -145,7 +162,9 @@ export default function JadwalAsistenScreen() {
             <BackButton onPress={goBack} />
             <View style={styles.headerText}>
               <Text style={styles.title}>Jadwal Praktikum</Text>
-              <Text style={styles.subtitle}>{total} sesi dalam seminggu</Text>
+              <Text style={styles.subtitle}>
+                {total} sesi dalam seminggu{fromCache ? ' · Data tersimpan offline' : ''}
+              </Text>
             </View>
           </View>
         </View>
@@ -188,6 +207,17 @@ export default function JadwalAsistenScreen() {
 
         {loading ? (
           <ActivityIndicator size="large" color={authColors.navy} style={{ marginTop: 32 }} />
+        ) : loadError ? (
+          <View style={styles.errorCard}>
+            <Text style={styles.errorText}>{loadError}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setLoadAttempt((attempt) => attempt + 1)}
+              style={styles.retryButton}
+            >
+              <Text style={styles.retryButtonText}>Coba lagi</Text>
+            </Pressable>
+          </View>
         ) : (
           <>
             {days.map((day) => (
@@ -247,7 +277,7 @@ export default function JadwalAsistenScreen() {
         onPress={() => setShowAddModal(true)}
         style={({ pressed }) => [
           styles.fab,
-          { bottom: insets.bottom + 100 },
+          { bottom: insets.bottom + 96 },
           pressed && { opacity: 0.85 },
         ]}
       >
@@ -348,6 +378,10 @@ const styles = StyleSheet.create({
   weekCenter: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   weekRange: { fontSize: 15, fontWeight: '800', color: authColors.ink },
   weekHint: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  errorCard: { marginHorizontal: 24, marginTop: 24, padding: 18, borderRadius: 16, backgroundColor: '#FFFFFF' },
+  errorText: { color: '#B91C1C', fontSize: 14, lineHeight: 21, textAlign: 'center' },
+  retryButton: { marginTop: 14, alignSelf: 'center', paddingHorizontal: 16, paddingVertical: 9, borderRadius: 10, backgroundColor: authColors.navy },
+  retryButtonText: { color: authColors.white, fontWeight: '700' },
 
   // Per hari
   dayBlock: { paddingHorizontal: 24, marginTop: 24 },

@@ -19,7 +19,7 @@ import { useAuth } from '@/context/auth-context';
 import {
   decidePermissionRequest,
   processPendingPermissionAi,
-  subscribePermissionRequests,
+  subscribeAssistantPermissionRequests,
 } from '@/services/assistant-service';
 import { DecisionModal } from '../../../../features/asisten/components/DecisionModal';
 import { PermissionRequestItem } from '../../../../features/asisten/types';
@@ -296,8 +296,11 @@ export default function PermissionsScreen() {
   const insets = useSafeAreaInsets();
   const { profile, loading: authLoading } = useAuth();
   const [items, setItems] = useState<PermissionRequestItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [itemsOwner, setItemsOwner] = useState<string | null>(null);
+  const [cacheState, setCacheState] = useState<{ uid: string; fromCache: boolean } | null>(null);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [errorState, setErrorState] = useState<{ uid: string; error: string } | null>(null);
+  const [retryVersion, setRetryVersion] = useState(0);
 
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -311,15 +314,32 @@ export default function PermissionsScreen() {
   const [decisionType, setDecisionType] = useState<'approved' | 'rejected'>('approved');
 
   const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
+  const uid = profile?.uid ?? '';
+  const currentLoadKey = `${uid}:${retryVersion}`;
+  const loading = isAsisten && !!uid && loadedKey !== currentLoadKey;
+  const error = errorState?.uid === uid ? errorState.error : null;
+  const fromCache = cacheState?.uid === uid && cacheState.fromCache;
+  const currentItems = useMemo(
+    () => itemsOwner === uid ? items : [],
+    [itemsOwner, uid, items],
+  );
 
   useEffect(() => {
-    if (!isAsisten) return;
-
-    const unsubscribe = subscribePermissionRequests(
-      (requests) => {
+    if (!isAsisten || !uid) return;
+    const unsubscribe = subscribeAssistantPermissionRequests(
+      uid,
+      (requests, cached) => {
         setItems(requests);
-        setLoading(false);
-        void processPendingPermissionAi(requests);
+        setItemsOwner(uid);
+        setCacheState({ uid, fromCache: cached });
+        setLoadedKey(currentLoadKey);
+        setErrorState(null);
+        void processPendingPermissionAi(requests).catch((failure) => {
+          setErrorState({
+            uid,
+            error: `Gagal memproses analisis izin: ${failure instanceof Error ? failure.message : 'Coba lagi.'}`,
+          });
+        });
       },
       (firestoreError) => {
         const code =
@@ -330,16 +350,16 @@ export default function PermissionsScreen() {
           code,
           message: firestoreError.message,
         });
-        setError(`Gagal memuat pengajuan izin (${code}): ${firestoreError.message}`);
-        setLoading(false);
+        setErrorState({ uid, error: `Gagal memuat pengajuan izin (${code}): ${firestoreError.message}` });
+        setLoadedKey(currentLoadKey);
       },
     );
     return () => unsubscribe();
-  }, [isAsisten]);
+  }, [isAsisten, uid, currentLoadKey]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((i) => {
+    return currentItems.filter((i) => {
       if (status !== 'all' && i.status !== status) return false;
       if (month !== null && monthIndex(i) !== month) return false;
       if (!q) return true;
@@ -349,7 +369,7 @@ export default function PermissionsScreen() {
         String(i.session?.courseName ?? '').toLowerCase().includes(q)
       );
     });
-  }, [items, search, status, month]);
+  }, [currentItems, search, status, month]);
 
   if (authLoading) {
     return (
@@ -363,8 +383,16 @@ export default function PermissionsScreen() {
 
   const handleDecisionConfirm = async (note: string) => {
     if (!decisionTarget) return;
-    await decidePermissionRequest(decisionTarget.id, decisionType, note);
-    setDecisionTarget(null);
+    try {
+      await decidePermissionRequest(decisionTarget.id, decisionType, note);
+      setDecisionTarget(null);
+      setErrorState(null);
+    } catch (failure) {
+      setErrorState({
+        uid,
+        error: `Keputusan izin gagal disimpan: ${failure instanceof Error ? failure.message : 'Periksa koneksi lalu coba lagi.'}`,
+      });
+    }
   };
 
   const closeFilter = () => {
@@ -372,7 +400,7 @@ export default function PermissionsScreen() {
     setMonthOpen(false);
   };
 
-  const selected = selectedId ? items.find((i) => i.id === selectedId) ?? null : null;
+  const selected = selectedId ? currentItems.find((i) => i.id === selectedId) ?? null : null;
   const filterActive = month !== null;
 
   const decisionModal = decisionTarget ? (
@@ -472,6 +500,12 @@ export default function PermissionsScreen() {
         </ScrollView>
       </View>
 
+      {fromCache ? (
+        <Text accessibilityLiveRegion="polite" style={styles.offlineNotice}>
+          Offline · menampilkan data tersimpan
+        </Text>
+      ) : null}
+
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={authColors.navy} />
@@ -480,6 +514,13 @@ export default function PermissionsScreen() {
       ) : error ? (
         <View style={styles.center}>
           <Text style={styles.errorText}>{error}</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setRetryVersion((version) => version + 1)}
+            style={styles.retryButton}
+          >
+            <Text style={styles.retryButtonText}>Coba lagi</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
@@ -490,10 +531,10 @@ export default function PermissionsScreen() {
             <View style={styles.center}>
               <Ionicons name="document-text-outline" size={48} color="#CBD5E1" />
               <Text style={styles.emptyTitle}>
-                {items.length === 0 ? 'Tidak ada pengajuan izin' : 'Tidak ada hasil'}
+                {currentItems.length === 0 ? 'Tidak ada pengajuan izin' : 'Tidak ada hasil'}
               </Text>
               <Text style={styles.emptySub}>
-                {items.length === 0
+                {currentItems.length === 0
                   ? 'Belum ada praktikan yang mengajukan izin.'
                   : 'Coba ubah kata kunci atau filter.'}
               </Text>
@@ -841,6 +882,9 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 40 },
   loadingText: { marginTop: 12, color: authColors.muted, fontSize: 14 },
   errorText: { color: '#B91C1C', fontSize: 14, textAlign: 'center' },
+  retryButton: { marginTop: 14, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10, backgroundColor: authColors.navy },
+  retryButtonText: { color: authColors.white, fontWeight: '700' },
+  offlineNotice: { color: '#8A5309', fontSize: 12, textAlign: 'center', paddingVertical: 8 },
   emptyTitle: { fontSize: 18, fontWeight: '800', color: authColors.ink, marginTop: 16, marginBottom: 4 },
   emptySub: { fontSize: 14, color: authColors.muted, textAlign: 'center' },
 });

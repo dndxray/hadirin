@@ -88,9 +88,8 @@ export function getSessionSchedule(data: any): SessionSchedule | null {
 /**
  * Satu sumber kebenaran status sesi.
  *
- * - `status === 'closed'` di database = asisten menutup manual → tetap tertutup.
- * - Lewat jam selesai → otomatis tertutup.
- * - Sudah masuk jam mulai → otomatis terbuka.
+ * - Sesi hanya berstatus open setelah dibuka oleh Asprak.
+ * - `status === 'closed'` atau lewat jam selesai → efektif tertutup.
  * - Sebelum jam mulai selalu "upcoming" (tidak bisa dibuka lebih awal).
  */
 export function getSessionStatus(data: any, now: Date = new Date()): SessionStatusType {
@@ -99,12 +98,12 @@ export function getSessionStatus(data: any, now: Date = new Date()): SessionStat
 
   if (!schedule) return stored ?? 'upcoming';
   if (stored === 'closed') return 'closed';
-  if (now > schedule.end) return 'closed';
-  if (now >= schedule.start) return 'open';
+  if (now >= schedule.end) return 'closed';
+  if (stored === 'open' && now >= schedule.start) return 'open';
   return 'upcoming';
 }
 
 export function isSessionFinished(data: any, now: Date = new Date()): boolean {
   const schedule = getSessionSchedule(data);
-  return !!schedule && now > schedule.end;
+  return !!schedule && now >= schedule.end;
 }
