@@ -18,7 +18,11 @@ import {
   verifyMidtransSignature,
 } from '../backend/src/midtrans.mjs';
 import { processAttendanceRecord } from '../backend/src/attendance-processor.mjs';
-import { createOrResumeCheckout, handleMidtransWebhook } from '../backend/src/payment-processor.mjs';
+import {
+  createOrResumeCheckout,
+  handleMidtransWebhook,
+  syncBillPaymentStatus,
+} from '../backend/src/payment-processor.mjs';
 
 function createFakeFirestore(initial = {}) {
   const store = new Map();
@@ -300,4 +304,57 @@ test('SRS-69 & SRS-73: helper retry, resume, dan timeout Snap', async () => {
     }),
     /melebihi batas waktu/
   );
+});
+
+test('SRS-65 & SRS-67: syncBillPaymentStatus menyinkronkan settlement dari Midtrans API ke paid', async () => {
+  const serverKey = 'SB-Mid-server-test-key';
+  const db = createFakeFirestore({
+    fineBills: {
+      's-2_u-1': {
+        ...buildFineBillRecord({
+          attendanceId: 's-2_u-1',
+          attendance: { sessionId: 's-2', practitionerId: 'u-1', labId: 'lab-1' },
+          session: { courseId: 'ppk', courseName: 'PPK', className: 'B' },
+          amountIdr: 10_000,
+          createdAt: 1_800_000_000_000,
+        }),
+        activeOrderId: 'ORD-SYNC-1',
+        latestPaymentStatus: 'pending',
+      },
+    },
+    paymentAttempts: {
+      'ORD-SYNC-1': {
+        orderId: 'ORD-SYNC-1',
+        billId: 's-2_u-1',
+        practitionerId: 'u-1',
+        amountIdr: 10_000,
+        status: 'pending',
+      },
+    },
+  });
+
+  const syncRes = await syncBillPaymentStatus({
+    db,
+    uid: 'u-1',
+    billId: 's-2_u-1',
+    midtransConfig: { serverKey, isProduction: false },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status_code: '200',
+        order_id: 'ORD-SYNC-1',
+        gross_amount: '10000.00',
+        transaction_status: 'settlement',
+        fraud_status: 'accept',
+        payment_type: 'bank_transfer',
+        transaction_id: 'tx-sync-1',
+      }),
+    }),
+  });
+
+  assert.equal(syncRes.status, 'paid');
+  assert.equal(syncRes.latestPaymentStatus, 'success');
+  assert.equal(db.dump('fineBills', 's-2_u-1').status, 'paid');
+  assert.equal(db.dump('notificationEvents', 'payment_ORD-SYNC-1_success').type, 'payment_success');
 });

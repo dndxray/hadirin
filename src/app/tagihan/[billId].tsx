@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authColors } from '@/components/auth-ui';
@@ -97,7 +97,14 @@ export default function DetailTagihanScreen() {
           ? 'Melanjutkan halaman checkout Midtrans Sandbox yang masih aktif...'
           : 'Membuka halaman checkout Midtrans Sandbox...'
       );
-      await WebBrowser.openBrowserAsync(checkout.redirectUrl);
+      if (Platform.OS === 'web') {
+        await WebBrowser.openBrowserAsync(checkout.redirectUrl);
+      } else {
+        await WebBrowser.openAuthSessionAsync(
+          checkout.redirectUrl,
+          `hadirin://tagihan/${encodeURIComponent(bill.id)}`
+        );
+      }
 
       // SRS-65 & SRS-67: Kembali dari browser tidak otomatis menandai sukses; muat ulang status resmi.
       setCheckingReturn(true);

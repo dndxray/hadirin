@@ -2,6 +2,7 @@ import {
   canCreateNewAttempt,
   canResumeAttempt,
   createSnapTransaction,
+  fetchMidtransTransactionStatus,
   generateOrderId,
   mapMidtransStatus,
   matchesGrossAmount,
@@ -146,6 +147,9 @@ export async function createOrResumeCheckout({
         ...(customerName ? { first_name: customerName } : {}),
         ...(customerEmail ? { email: customerEmail } : {}),
       },
+      callbacks: {
+        finish: `hadirin://tagihan/${encodeURIComponent(billId)}`,
+      },
       fetchImpl,
     });
 
@@ -186,29 +190,9 @@ export async function createOrResumeCheckout({
 }
 
 /**
- * SRS-66, SRS-67, SRS-68, SRS-69:
- * Memverifikasi dan memproses webhook notifikasi dari Midtrans secara atomik dan idempoten.
+ * Helper internal: menerapkan pembaruan status terverifikasi Midtrans ke paymentAttempts, fineBills, dan notificationEvents.
  */
-export async function handleMidtransWebhook({ db, payload, serverKey, clock = defaultClock }) {
-  const orderId = payload?.order_id;
-  const statusCode = payload?.status_code;
-  const grossAmount = payload?.gross_amount;
-  const signatureKey = payload?.signature_key;
-
-  const isSignatureValid = verifyMidtransSignature({
-    orderId,
-    statusCode,
-    grossAmount,
-    serverKey,
-    signatureKey,
-  });
-
-  if (!isSignatureValid) {
-    const err = new Error('Signature webhook Midtrans tidak valid.');
-    err.statusCode = 401;
-    throw err;
-  }
-
+async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
   const mappedStatus = mapMidtransStatus(payload?.transaction_status, payload?.fraud_status);
 
   return db.runTransaction(async (transaction) => {
@@ -230,13 +214,13 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
     }
 
     const bill = billSnap.data();
-    if (!matchesGrossAmount(grossAmount, bill.amountIdr)) {
-      const err = new Error('Nominal webhook tidak cocok dengan tagihan tercatat.');
+    if (payload?.gross_amount !== undefined && !matchesGrossAmount(payload.gross_amount, bill.amountIdr)) {
+      const err = new Error('Nominal transaksi tidak cocok dengan tagihan tercatat.');
       err.statusCode = 400;
       throw err;
     }
 
-    // SRS-69: Webhook gagal yang terlambat tidak boleh menurunkan status tagihan yang sudah lunas
+    // SRS-69: Notifikasi gagal yang terlambat tidak boleh menurunkan status tagihan yang sudah lunas
     if (bill.status === 'paid' && mappedStatus !== 'success') {
       transaction.update(attemptRef, {
         status: attempt.status === 'success' ? 'success' : mappedStatus,
@@ -282,12 +266,10 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
           ...(bill.activeOrderId === orderId ? { activeOrderId: null } : {}),
         });
       }
-    } else {
-      if (bill.status !== 'paid') {
-        transaction.update(billRef, {
-          latestPaymentStatus: 'pending',
-        });
-      }
+    } else if (bill.status !== 'paid') {
+      transaction.update(billRef, {
+        latestPaymentStatus: 'pending',
+      });
     }
 
     if (!alreadySameState) {
@@ -335,4 +317,96 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
       ignoredDowngrade: false,
     };
   });
+}
+
+/**
+ * SRS-66, SRS-67, SRS-68, SRS-69:
+ * Memverifikasi dan memproses webhook notifikasi dari Midtrans secara atomik dan idempoten.
+ */
+export async function handleMidtransWebhook({ db, payload, serverKey, clock = defaultClock }) {
+  const orderId = payload?.order_id;
+  const statusCode = payload?.status_code;
+  const grossAmount = payload?.gross_amount;
+  const signatureKey = payload?.signature_key;
+
+  const isSignatureValid = verifyMidtransSignature({
+    orderId,
+    statusCode,
+    grossAmount,
+    serverKey,
+    signatureKey,
+  });
+
+  if (!isSignatureValid) {
+    const err = new Error('Signature webhook Midtrans tidak valid.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  return applyMidtransStatusUpdate({ db, orderId, payload, clock });
+}
+
+/**
+ * SRS-65 & SRS-67:
+ * Mengambil status tagihan milik uid dan menyinkronkan status attempt aktif langsung dari Midtrans API
+ * jika tagihan masih unpaid (berguna saat webhook terlambat atau saat uji lokal tanpa tunnel).
+ */
+export async function syncBillPaymentStatus({
+  db,
+  uid,
+  billId,
+  midtransConfig,
+  fetchImpl,
+  clock = defaultClock,
+}) {
+  const billSnap = await db.collection('fineBills').doc(billId).get();
+  if (!billSnap.exists) {
+    const err = new Error('Tagihan tidak ditemukan.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const bill = billSnap.data();
+  if (bill.practitionerId !== uid) {
+    const err = new Error('Kamu tidak berhak melihat tagihan ini.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (bill.status === 'unpaid' && bill.activeOrderId && midtransConfig?.serverKey) {
+    const gatewayData = await fetchMidtransTransactionStatus({
+      serverKey: midtransConfig.serverKey,
+      isProduction: midtransConfig.isProduction,
+      orderId: bill.activeOrderId,
+      fetchImpl,
+    });
+    if (gatewayData?.transaction_status) {
+      await applyMidtransStatusUpdate({
+        db,
+        orderId: bill.activeOrderId,
+        payload: gatewayData,
+        clock,
+      });
+    }
+  }
+
+  const freshBillSnap = await db.collection('fineBills').doc(billId).get();
+  const freshBill = freshBillSnap.exists ? freshBillSnap.data() : bill;
+  const lookupOrderId = freshBill.paidOrderId || freshBill.activeOrderId;
+  let activeAttempt = null;
+  if (lookupOrderId) {
+    const attemptSnap = await db.collection('paymentAttempts').doc(lookupOrderId).get();
+    if (attemptSnap.exists) {
+      activeAttempt = attemptSnap.data();
+    }
+  }
+
+  return {
+    billId,
+    status: freshBill.status,
+    latestPaymentStatus: freshBill.latestPaymentStatus ?? null,
+    activeOrderId: freshBill.activeOrderId ?? null,
+    paidOrderId: freshBill.paidOrderId ?? null,
+    activeAttempt,
+  };
 }
