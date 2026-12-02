@@ -13,7 +13,7 @@ import { getSessionStatus } from '@/utils/session-status';
 type Resource<T> = { data: T[]; loading: boolean; error: string | null; fromCache: boolean };
 const initial = <T,>(): Resource<T> => ({ data: [], loading: true, error: null, fromCache: false });
 const millis = (value: Timestamp | undefined) => value?.toMillis?.() ?? null;
-
+// Dengarkan dokumen akun aktif dan simpan metadata sumber data untuk pemeriksaan cache.
 function useOwnCollection<T>(name: string, uid: string | undefined, field: string, array: boolean) {
   const [state, setState] = useState<Resource<T> & { uid?: string }>(initial);
   useEffect(() => {
@@ -55,12 +55,12 @@ export function AttendanceProvider({ children }: PropsWithChildren) {
   const { profile, firebaseUser } = useAuth();
   const uid = profile?.role === 'praktikan' && profile.uid === firebaseUser?.uid ? profile.uid : undefined;
   const [revision, setRevision] = useState(0);
-  // Remount to clear stale account data and restart failed listeners.
+  // Ganti key saat akun berubah atau retry agar listener dan data dimulai ulang.
   return <Subscriptions key={`${uid ?? 'signed-out'}-${revision}`} uid={uid} retry={() => setRevision((v) => v + 1)}>
     {children}
   </Subscriptions>;
 }
-
+// Sesi punya daftar UID peserta. Catatan presensi dan izin punya satu UID pemilik.
 function Subscriptions({ uid, retry, children }: PropsWithChildren<{ uid?: string; retry: () => void }>) {
   const rawSessionState = useOwnCollection<CloudSession>('sessions', uid, 'participantIds', true);
   const attendanceState = useOwnCollection<CloudAttendance>('attendance', uid, 'practitionerId', false);

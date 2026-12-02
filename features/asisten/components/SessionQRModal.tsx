@@ -18,9 +18,9 @@ type Props = {
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 
 /**
- * Payload QR yang dipindai praktikan (SRS-31).
- * Formatnya HARUS sama dengan AttendanceQr di types/sprint-three.ts
- * dan parseAttendanceQr di utils/attendance-location.ts.
+ * Ubah ID dan token sesi menjadi JSON yang dipindai praktikan (SRS-31).
+ * Bentuknya mengikuti AttendanceQr di types/sprint-three.ts
+ * dan diperiksa oleh parseAttendanceQr di utils/attendance-location.ts.
  */
 export function buildSessionQRPayload(sessionId: string, token: string) {
   const payload: AttendanceQr = {

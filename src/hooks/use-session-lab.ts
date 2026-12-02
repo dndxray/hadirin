@@ -7,7 +7,7 @@ import { isDocumentId, readLab } from '@/utils/attendance-location';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 
 type LabState = { id?: string; lab: Lab | null; loading: boolean; error: string | null; fromCache: boolean };
-
+// Pakai salinan lab pada sesi jika ada. Untuk sesi tanpa salinan, dengarkan dokumen lab.
 export function useSessionLab(id?: string, snapshot?: Lab) {
   const [state, setState] = useState<LabState>({ lab: null, loading: true, error: null, fromCache: false });
   const [revision, setRevision] = useState(0);

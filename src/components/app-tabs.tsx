@@ -65,7 +65,7 @@ export default function AppTabs() {
                   <TabTrigger name="maps" href="/maps" style={styles.hidden} />
                 </>
               ) : (
-                <>
+                <>{/* Tombol Presensi dan Riwayat ada di Beranda. */}
                   <TabTrigger name="explore" href="/explore" style={styles.hidden} />
                   <TabTrigger name="presensi" href="/presensi" style={styles.hidden} />
                   <TabTrigger name="maps" href="/maps" style={styles.hidden} />

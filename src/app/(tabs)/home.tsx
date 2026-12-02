@@ -185,7 +185,7 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        {/* Menu cepat: baris 1 = 4 ikon, baris 2 = Riwayat Izin tepat di bawah Jadwal */}
+        {/* Praktikan membuka halaman Presensi dan Riwayat dari menu cepat ini. */}
         <View style={styles.quickCard}>
           <QuickAction kind="jadwal" label="Jadwal" onPress={() => router.push('/jadwal')} />
           <QuickAction kind="presensi" label="Presensi" onPress={() => router.push('/presensi')} />

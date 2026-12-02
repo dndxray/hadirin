@@ -38,7 +38,7 @@ export function readLab(id: string, data: Record<string, unknown>): Lab {
     graceMinutes: typeof data.graceMinutes === 'number' ? data.graceMinutes : 0,
   };
 }
-
+// Pakai radius sesi jika ditetapkan. Gunakan radius lab sebagai nilai cadangan.
 export function sessionRadius(session: { attendanceRadiusMeters?: number }, lab: Lab): number {
   const radius = session.attendanceRadiusMeters === undefined ? lab.radiusMeters : session.attendanceRadiusMeters;
   if (!Number.isFinite(radius) || radius < 1 || radius > MAX_LAB_RADIUS_METERS) {
@@ -59,7 +59,7 @@ export function distanceMeters(from: Pick<DevicePosition, 'latitude' | 'longitud
     + Math.cos(rad(from.latitude)) * Math.cos(rad(to.latitude)) * Math.sin(longitude / 2) ** 2;
   return 6_371_000 * 2 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
 }
-
+// Periksa umur dan akurasi posisi sebelum membandingkan jarak dengan radius.
 export function assessPosition(position: DevicePosition, lab: Lab, radius: number, now = Date.now()) {
   if (!validCoordinates(position.latitude, position.longitude) || !Number.isFinite(position.timestamp)) {
     throw new Error('Koordinat belum tersedia. Periksa lokasi kembali.');
@@ -75,7 +75,7 @@ export function assessPosition(position: DevicePosition, lab: Lab, radius: numbe
   const distance = distanceMeters(position, lab);
   return { distance, radius, inside: distance <= radius };
 }
-
+// Ubah teks kamera menjadi payload QR sesi setelah format dan versinya lolos.
 export function parseAttendanceQr(raw: string): AttendanceQr {
   if (typeof raw !== 'string' || raw.length > 2048) throw new Error('QR bukan kode presensi Hadirin yang valid.');
   let value: Partial<AttendanceQr>;
@@ -87,7 +87,7 @@ export function parseAttendanceQr(raw: string): AttendanceQr {
   }
   return { type: value.type, version: value.version, sessionId: value.sessionId, token: value.token };
 }
-
+// Layar dan transaksi memanggil validator ini untuk metode lokasi maupun QR.
 export function validateCheckIn(
   session: { id: string; attendanceRadiusMeters?: number; qrToken?: string } & Record<string, any>,
   lab: Lab,

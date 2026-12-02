@@ -15,7 +15,7 @@ const monthNames = [
 ];
 
 const twoDigits = (value: number) => value.toString().padStart(2, '0');
-
+// Format waktu hadir dari catatan Firestore menurut jam lokal perangkat.
 export function formatAttendanceTime(timestamp: number) {
   const date = new Date(timestamp);
   return `${twoDigits(date.getHours())}.${twoDigits(date.getMinutes())} WIB`;

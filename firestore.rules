@@ -184,7 +184,7 @@ service cloud.firestore {
         'room': s.room, 'assistantName': s.assistantName
       };
     }
-
+    // Server menghitung ulang jarak dari posisi kiriman ke titik lab yang aktif.
     function validAttendanceLocation(data) {
       let s = sessionData(data.sessionId);
       let lab = get(/databases/$(database)/documents/labs/$(s.labId)).data;
@@ -338,7 +338,7 @@ service cloud.firestore {
       allow delete: if ownsThis() && resource.data.status == 'upcoming';
     }
 
-    // --- KOLEKSI ATTENDANCE (Presensi) ---
+    // Presensi memerlukan UID peserta, sesi aktif, bukti lokasi, dan waktu server.
     match /attendance/{id} {
       allow get: if (isPraktikan() &&
           (!exists(/databases/$(database)/documents/attendance/$(id)) || resource.data.practitionerId == request.auth.uid))

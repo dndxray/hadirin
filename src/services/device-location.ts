@@ -6,7 +6,7 @@ export class LocationAccessError extends Error {
     this.name = 'LocationAccessError';
   }
 }
-
+// Ambil koordinat beserta akurasi dan waktu pembacaan dari perangkat.
 export async function acquireDevicePosition(signal?: AbortSignal): Promise<DevicePosition> {
   let location: typeof import('expo-location');
   try { location = await import('expo-location'); }

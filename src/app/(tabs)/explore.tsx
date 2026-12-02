@@ -78,7 +78,7 @@ export default function AttendanceHistoryScreen() {
   const currentSemester = useMemo(() => semesterOf(now), [now]);
 
   const attendedIds = useMemo(() => new Set(records.map((r) => r.sessionId)), [records]);
-
+  // Gabungkan daftar sesi dan catatan hadir dengan ID sesi agar tidak dihitung ganda.
   const allSessions = useMemo(() => {
     const map = new Map<string, SessionInfo & { held: boolean }>();
     for (const s of sessions as any[]) {
@@ -126,7 +126,7 @@ export default function AttendanceHistoryScreen() {
   }, [allSessions, currentSemester]);
 
   const activeSemester = semesters.find((s) => s.key === semesterKey) ?? currentSemester;
-
+  // Kelompokkan rekap menurut mata kuliah dan kelas pada semester terpilih.
   const courses = useMemo<CourseRow[]>(() => {
     const groups = new Map<string, CourseRow>();
     for (const s of allSessions) {
@@ -199,7 +199,7 @@ export default function AttendanceHistoryScreen() {
               const excused = permissions.some(
                 (x: any) => x.sessionId === s.id && x.status === 'approved',
               );
-              const state = record?.timeliness === 'late'
+              const state = record?.timeliness === 'late' // Label mengikuti perubahan timeliness dari backend.
                 ? { label: 'Terlambat', bg: '#FEF3C7', fg: '#B45309' }
                 : record
                   ? {

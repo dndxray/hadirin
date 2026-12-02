@@ -36,7 +36,7 @@ export default function AttendanceQrScanner({ sessionId, onScanned }: {
       accessibilityLabel="Kamera pemindai QR presensi"
       onMountError={() => setError('Kamera tidak dapat dibuka. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.')}
       onBarcodeScanned={({ data }) => {
-        if (lock.current) return;
+        if (lock.current) return; // Kamera bisa membaca QR yang sama di beberapa frame.
         lock.current = true;
         try {
           const qr = parseAttendanceQr(data);

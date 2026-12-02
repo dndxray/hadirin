@@ -395,7 +395,7 @@ export async function setSessionStatus(
     if (!schedule) throw new Error('Jadwal sesi belum lengkap dan tidak dapat dibuka.');
     const lab = await assertAssignedAssistant(user.uid, sessionData.courseId, sessionData.labId);
     if (!sessionData.classId) throw new Error('Kelas sesi belum ditentukan.');
-
+    // Saat sesi dibuka, ambil peserta dari penempatan dengan mata kuliah, kelas, dan lab yang sama.
     const assignmentsSnap = await getDocs(query(
       collection(db, 'labAssignments'),
       where('role', '==', 'praktikan'),
@@ -440,7 +440,7 @@ export async function setSessionStatus(
     if (participantSnapshots.length !== participantIds.length) {
       throw new Error('Ada akun praktikan pada penempatan yang tidak dapat ditemukan.');
     }
-
+    // Simpan UID peserta untuk listener praktikan dan salin rincian peserta ke sesi.
     try {
       await updateDoc(sessionRef, {
         status: newStatus,

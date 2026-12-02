@@ -65,8 +65,8 @@ export function resolveGraceMinutes(session, lab) {
 }
 
 /**
- * SRS-57: Bandingkan checkedInAt tepercaya dengan scheduledStartAt + graceMinutes.
- * Sebelum dan tepat di batas -> 'on_time'. Sesudah batas -> 'late'.
+ * SRS-57: Ambang tepat waktu adalah jam mulai sesi ditambah toleransi lab.
+ * Bandingkan waktu check-in server dengan ambang itu. Melewati ambang berarti terlambat.
  */
 export function evaluateTimeliness(checkedInAtMs, scheduledStartAtMs, graceMinutes = 0) {
   if (!Number.isFinite(checkedInAtMs)) {

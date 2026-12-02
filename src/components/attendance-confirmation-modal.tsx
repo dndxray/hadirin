@@ -44,7 +44,7 @@ export function AttendanceConfirmationModal({
       : phase === 'duplicate'
         ? 'Kamu hanya dapat melakukan presensi satu kali untuk sesi ini.'
         : 'Presensi hanya dapat dilakukan ketika asisten membuka sesi.';
-
+  // Fase menentukan label tombol dan callback dari layar presensi.
   const primaryLabel = isConfirm
     ? 'Ya, Presensi Sekarang'
     : isSuccess
@@ -79,7 +79,7 @@ export function AttendanceConfirmationModal({
 
           <Text style={styles.heading}>{heading}</Text>
           <Text style={styles.message}>{message}</Text>
-
+          {/* Tampilkan progres selama konfirmasi masih memvalidasi dan menyimpan. */}
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy, busy }} disabled={busy} style={styles.primary} onPress={primaryAction}>
             {busy ? <ActivityIndicator color={authColors.white} /> : null}
             <Text style={styles.primaryText}>{busy ? 'Memvalidasi dan menyimpan…' : primaryLabel}</Text>

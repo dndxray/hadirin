@@ -86,7 +86,7 @@ export function getSessionSchedule(data: any): SessionSchedule | null {
 }
 
 /**
- * Satu sumber kebenaran status sesi.
+ * Hitung status efektif dari status tersimpan dan jam pada jadwal sesi.
  *
  * - Sesi hanya berstatus open setelah dibuka oleh Asprak.
  * - `status === 'closed'` atau lewat jam selesai → efektif tertutup.

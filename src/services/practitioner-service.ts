@@ -12,14 +12,14 @@ export function validateReason(reason: string) {
   if (trimmed.length > 1000) return 'Alasan izin maksimal 1.000 karakter.';
   return null;
 }
-
+// Salin label sesi agar Riwayat tetap punya informasi jika sesi tidak muncul di daftar.
 function summary(session: CloudSession): SessionSummary {
   const { courseName, className, dateLabel, timeRange, room, assistantName } = session;
   return { courseName, className, dateLabel, timeRange, room, assistantName };
 }
 
-// Both operations share one deterministic ID and read both documents inside a
-// transaction. Concurrent requests from multiple devices cannot duplicate records.
+// Satu kombinasi sesi dan UID menghasilkan ID yang sama untuk presensi maupun izin.
+// Baca kedua catatan dalam satu transaksi agar percobaan bersamaan diperiksa ulang.
 export async function recordParticipation(sessionId: string, reason?: string, evidence?: CheckInEvidence) {
   const user = auth?.currentUser;
   if (!user || !db) throw new Error('Login Firebase diperlukan untuk melanjutkan.');
@@ -44,11 +44,11 @@ export async function recordParticipation(sessionId: string, reason?: string, ev
     if (attendanceDoc.exists()) throw new Error('Presensi untuk sesi ini sudah tercatat.');
     if (permissionDoc.exists()) throw new Error('Izin untuk sesi ini sudah diajukan. Periksa statusnya di riwayat.');
 
-    // Status dihitung dari jam sesi (opensAt/closesAt), bukan dari field `status`
-    // di database yang bisa basi.
+    // Gabungkan status tersimpan dan jadwal untuk memeriksa apakah sesi masih berlaku
+    // pada saat transaksi dijalankan.
     const live = { ...session, id: sessionId };
     const liveStatus = getSessionStatus(live);
-
+    // Parameter reason menentukan apakah transaksi mencatat presensi atau izin.
     if (reason === undefined) {
       if (liveStatus === 'upcoming') throw new Error('Sesi belum dibuka. Presensi bisa dilakukan setelah jam mulai.');
       if (liveStatus !== 'open') throw new Error('Sesi sudah ditutup. Presensi tidak dapat dilakukan lagi.');

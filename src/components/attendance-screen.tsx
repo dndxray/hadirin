@@ -40,7 +40,7 @@ export default function AttendanceScreen() {
     setChoice(null);
   }, []));
 
-  // Status dihitung dari jam sesi, bukan hanya dari field database
+  // Pilih otomatis jika satu sesi terbuka dan rute atau pengguna belum menentukan sesi.
   const openSessions = sessions.filter((session) => getSessionStatus(session) === 'open');
   const automaticId = openSessions.length === 1 ? openSessions[0].id : '';
   const selectedId = choice?.requested === requested ? choice.selected : requested || automaticId;
@@ -145,7 +145,7 @@ export default function AttendanceScreen() {
     </View>
   );
 }
-
+// Sesi terpilih menentukan lab, QR yang diterima, dan catatan yang akan disimpan.
 function SelectedSession({ session }: { session: CloudSession }) {
   const { checkIn, records, permissions, sessionState, attendanceState, permissionState, retry } = useAttendance();
   const labState = useSessionLab(session.labId, session.labSnapshot);
@@ -190,7 +190,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
       setScanner(false); setPosition(null); setPhase('closed');
     };
   }, []));
-
+  // Catatan presensi atau izin yang sudah ada mencegah pengiriman ulang pada sesi ini.
   const attended = records.some((item) => item.sessionId === session.id);
   const requested = permissions.some((item) => item.sessionId === session.id);
   const stateError = sessionState.error || attendanceState.error || permissionState.error;
@@ -208,7 +208,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
   const available = !loading && !stateError && !cached && !!labState.lab && !labState.loading && !labState.error
     && radius > 0 && liveStatus === 'open' && !attended && !requested;
   const canSubmit = available && !!assessment?.inside && !busy && !locating;
-
+  // Cek awal mengisi indikator lokasi dan membantu menentukan apakah tombol siap dipakai.
   async function locate() {
     if (lock.current || locating) return;
     setLocating(true); setPosition(null); setLocationError(null); setError(null);
@@ -219,7 +219,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
     } catch (failure) { if (alive.current) setLocationError((failure as Error).message); }
     finally { if (alive.current) setLocating(false); }
   }
-
+  // Konfirmasi mengambil lokasi baru sebelum presensi disimpan.
   async function submit() {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(null); setLocationError(null);
@@ -231,7 +231,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
       setPosition(current); setNow(Date.now());
       const evidence = { position: current, method: qr ? 'qr' as const : 'location' as const, ...(qr ? { qr } : {}) };
       validateCheckIn(session, labState.lab, evidence);
-      await checkIn(session.id, evidence);
+      await checkIn(session.id, evidence); // Tunggu Firestore sebelum menampilkan sukses.
       if (alive.current && focused.current) setPhase('success');
     } catch (failure) {
       if (alive.current) {
@@ -403,7 +403,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
           </View>
         </>
       ) : null}
-
+      {/* Modal memanggil submit setelah tombol konfirmasi ditekan. */}
       <AttendanceConfirmationModal
         session={session}
         phase={phase}
@@ -430,7 +430,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
                         setError('QR sudah tidak berlaku. Minta QR terbaru kepada asisten.');
                         return;
                       }
-                      setQr(value);
+                      setQr(value); // Simpan hasil scan di layar untuk konfirmasi.
                       setError(null);
                     }}
                   />
