@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 const MAX_ATTEMPTS = 5;
 const RECOVERY_INTERVAL_MS = 60_000;
 const RECOVERY_OVERLAP_MS = 120_000;
-
 const VALID_TYPES = new Set([
   'session_opened',
   'session_updated',
@@ -16,11 +15,16 @@ const VALID_TYPES = new Set([
   'payment_failed',
 ]);
 
-// Kode error FCM yang berarti token sudah mati (aplikasi dihapus / token diganti).
+// Kode error FCM yang berarti token tidak bisa dipakai lagi dan tidak akan berhasil
+// walau dicoba ulang: aplikasi dihapus / token diganti, atau token dibuat oleh
+// project/sender ID lain (mismatched-credential, misalnya development build lama
+// dengan google-services.json lama).
 // Token seperti ini dibuang dari users/{uid}.fcmTokens dan tidak dicoba ulang.
+// Setelah login ulang di app yang di-build dengan config yang benar, token baru tersimpan lagi.
 const DEAD_TOKEN_CODES = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',
+  'messaging/mismatched-credential',
 ]);
 
 function isFcmToken(value) {
@@ -37,8 +41,8 @@ function toMillis(value) {
   if (typeof value === 'number') return value;
   return value ? Date.parse(value) || 0 : 0;
 }
-
 // Memvalidasi event lalu membentuk pesan FCM (tanpa token; token ditambahkan saat kirim).
+
 function eventMessage(event) {
   if (
     !event
@@ -121,7 +125,6 @@ async function sendToToken(db, event, token, options) {
   );
   const attempt = await claimDelivery(db, deliveryRef, event, tokenHash, now);
   if (attempt === null) return { status: 'skipped' };
-
   try {
     const messageId = await messaging.send({ ...eventMessage(event), token });
     await deliveryRef.set({
@@ -157,7 +160,6 @@ export async function processNotificationEvent(db, eventId, options = {}) {
   if (!eventSnapshot.exists) return { status: 'missing' };
   const event = { eventId, ...eventSnapshot.data() };
   eventMessage(event);
-
   if (['fine_bill_created', 'payment_pending', 'payment_success', 'payment_failed'].includes(event.type)) {
     if (typeof event.billId !== 'string' || !event.billId) {
       throw new Error(`Event ${eventId} tidak merujuk tagihan yang valid.`);
@@ -167,9 +169,7 @@ export async function processNotificationEvent(db, eventId, options = {}) {
       throw new Error(`Penerima event ${eventId} bukan pemilik tagihan.`);
     }
   }
-
   await ensureInboxDocument(db, eventId, event);
-
   const userSnapshot = await db.collection('users').doc(event.recipientId).get();
   if (!userSnapshot.exists) throw new Error(`Penerima notifikasi ${event.recipientId} tidak ditemukan.`);
   const tokens = [...new Set((userSnapshot.data().fcmTokens ?? []).filter(isFcmToken))];
@@ -184,7 +184,6 @@ export async function processNotificationEvent(db, eventId, options = {}) {
     }, { merge: true });
     return { status: 'no_token', inboxCreated: true, recipientId: event.recipientId };
   }
-
   // Firebase Admin harus sudah di-initializeApp oleh pemanggil (sama seperti `db`).
   const messaging = options.messaging ?? getMessaging();
   const results = await Promise.all(tokens.map((token) => sendToToken(db, event, token, {
@@ -235,7 +234,6 @@ async function publishSessionChange(db, before, session) {
   const updated = !opened && before.status === 'upcoming'
     && session.status === 'upcoming' && scheduleChanged;
   if (!opened && !updated) return;
-
   const recipients = await sessionRecipients(db, session);
   const start = newSchedule[0]
     ? new Date(newSchedule[0]).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })
@@ -293,7 +291,6 @@ export async function recoverNotificationEvents(db, options = {}) {
     db.collection('sessions').where('updatedAt', '>=', sinceDate).get(),
     db.collection('permissionRequests').where('decidedAt', '>=', sinceDate).get(),
   ]);
-
   const openedSessionIds = new Set(openedSessions.docs.map((snapshot) => snapshot.id));
   const sessionsById = new Map([
     ...openedSessions.docs.map((snapshot) => [snapshot.id, snapshot]),
@@ -301,7 +298,6 @@ export async function recoverNotificationEvents(db, options = {}) {
   ]);
   const sessionJobs = [];
   const decisionJobs = [];
-
   for (const snapshot of sessionsById.values()) {
     const session = { id: snapshot.id, ...snapshot.data() };
     if (openedSessionIds.has(session.id) && session.openedAt && ['open', 'closed'].includes(session.status)) {
@@ -319,14 +315,12 @@ export async function recoverNotificationEvents(db, options = {}) {
       }, session));
     }
   }
-
   for (const snapshot of decisions.docs) {
     const request = { id: snapshot.id, ...snapshot.data() };
     if (['approved', 'rejected'].includes(request.status) && request.decidedAt) {
       decisionJobs.push(publishPermissionChange(db, { status: 'pending' }, request));
     }
   }
-
   await Promise.all([...sessionJobs, ...decisionJobs]);
   await stateRef.set({ lastScannedAt: new Date(now) }, { merge: true });
 }
@@ -335,14 +329,12 @@ export function startNotificationWorker(db, options = {}) {
   const logger = options.logger ?? console;
   // Boleh disuntik untuk pengujian: objek dengan method send(message).
   const messaging = options.messaging;
-
   let stopped = false;
   const inFlight = new Set();
   const retryTimers = new Map();
   const retryCounts = new Map();
   const pendingEventsByRecipient = new Map();
   let recoveryInFlight = false;
-
   const scheduleRetry = (eventId, attempts) => {
     if (stopped || attempts >= MAX_ATTEMPTS || retryTimers.has(eventId)) return;
     const delay = Math.min(60_000, 1_000 * (2 ** (attempts - 1)));
@@ -352,7 +344,6 @@ export function startNotificationWorker(db, options = {}) {
     }, delay);
     retryTimers.set(eventId, timer);
   };
-
   const process = (eventId) => {
     if (stopped || inFlight.has(eventId)) return;
     inFlight.add(eventId);
@@ -393,7 +384,6 @@ export function startNotificationWorker(db, options = {}) {
       })
       .finally(() => inFlight.delete(eventId));
   };
-
   const listen = (collectionName, onChange) => {
     let initialized = false;
     const previous = new Map();
@@ -420,7 +410,6 @@ export function startNotificationWorker(db, options = {}) {
       }
     }, (error) => logger.error(`[Notification worker] Listener ${collectionName} gagal:`, error));
   };
-
   const recover = () => {
     if (stopped || recoveryInFlight) return;
     recoveryInFlight = true;
@@ -432,7 +421,6 @@ export function startNotificationWorker(db, options = {}) {
         recoveryInFlight = false;
       });
   };
-
   const unsubscribers = [
     listen('notificationEvents', async () => {}),
     listen('sessions', (id, before, session) => publishSessionChange(db, before, { id, ...session })),
@@ -444,10 +432,8 @@ export function startNotificationWorker(db, options = {}) {
       for (const eventId of pendingEventsByRecipient.get(id) ?? []) process(eventId);
     }),
   ];
-
   recover();
   const recoveryInterval = setInterval(recover, RECOVERY_INTERVAL_MS);
-
   return () => {
     stopped = true;
     unsubscribers.forEach((unsubscribe) => unsubscribe());
