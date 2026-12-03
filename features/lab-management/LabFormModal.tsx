@@ -84,7 +84,7 @@ export function LabFormModal({ visible, lab, onClose, onSubmit }: Props) {
     return () => clearTimeout(id);
   }, [visible, lab]);
 
-  const editing = !!lab;
+  const editing = lab !== null && lab !== undefined;
 
   function setField(field: keyof LabFormValues, text: string) {
     setValues((current) => ({ ...current, [field]: text }));

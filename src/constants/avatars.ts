@@ -1,5 +1,3 @@
-// Avatar bawaan aplikasi (ilustrasi SVG, tanpa unggah gambar).
-// Yang disimpan di Firestore hanya `id` dan warna latar.
 export type AvatarOption = { id: string; label: string };
 
 export const AVATARS: AvatarOption[] = [

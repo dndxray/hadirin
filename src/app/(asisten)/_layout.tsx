@@ -13,7 +13,6 @@ export default function AsistenLayout() {
     );
   }
 
-  // PRD R2: Rute kelola dan kontrol sesi hanya untuk asisten. Praktikan dialihkan ke home.
   if (!profile || (profile.role !== 'asisten' && profile.role !== 'asprak')) {
     return <Redirect href="/(tabs)/home" />;
   }

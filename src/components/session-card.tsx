@@ -7,9 +7,7 @@ import { getInitials } from '@/utils/schedule';
 
 type Props = {
   session: any;
-  /** Hasil getSessionStatus: 'open' | 'upcoming' | lainnya (dianggap selesai). */
   status: string;
-  /** Teks di depan jam pada footer kartu, mis. "Hari ini". Kosongkan untuk hanya jam. */
   footerPrefix?: string;
 };
 

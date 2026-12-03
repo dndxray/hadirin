@@ -1,7 +1,3 @@
-// SEMENTARA: data praktikum contoh untuk popup lab, supaya tampilan SRS-24
-// bisa dites sebelum jadwal dan sesi asli (dengan labId) tersedia.
-// Kuncinya adalah id dokumen lab: 'lab-a' dan 'lab-b'.
-// Nanti file ini dihapus dan diganti data sesi dari Firestore.
 
 export type LabActivity = {
   name: string;

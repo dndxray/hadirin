@@ -29,14 +29,12 @@ const roleOptions: {
 
 export default function LoginScreen() {
   const { login } = useAuth();
-  const { login: setDummyUser } = useApp();
-
+  const { login: setDummyUser } = useApp(); //udh ga kepake
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('praktikan');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
   const handleSubmit = async () => {
     if (!email.trim() || !password) {
       setError('Email dan kata sandi wajib diisi.');
@@ -48,16 +46,18 @@ export default function LoginScreen() {
 
     try {
       const p = await login(email, password, role);
-      setDummyUser(p.role === 'praktikan' ? 'praktikan' : 'asisten');
+      setDummyUser(p.role === 'praktikan' ? 'praktikan' : 'asisten'); //udh ga pake ini
 
       if (p.role === 'aslab') {
         router.replace('/dashboard');
-      } else if (
+      } 
+      else if (
         (p.role === 'asprak' || p.role === 'asisten') &&
         p.approvalStatus === 'pending'
       ) {
         router.replace('/pending');
-      } else {
+      } 
+      else {
         router.replace('/home');
       }
     } catch (e) {

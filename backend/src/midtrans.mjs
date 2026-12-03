@@ -8,10 +8,6 @@ const PRODUCTION_API_URL = 'https://api.midtrans.com/v2';
 const DEFAULT_MIDTRANS_TIMEOUT_MS = 15_000;
 const STALE_INITIATING_MS = 120_000;
 
-/**
- * SRS-66: Verifikasi signature SHA-512 webhook Midtrans.
- * Rumus resmi Midtrans: SHA512(order_id + status_code + gross_amount + ServerKey)
- */
 export function verifyMidtransSignature({ orderId, statusCode, grossAmount, serverKey, signatureKey }) {
   if (
     typeof orderId !== 'string' || !orderId ||
@@ -32,9 +28,6 @@ export function verifyMidtransSignature({ orderId, statusCode, grossAmount, serv
   return crypto.timingSafeEqual(expectedBuf, receivedBuf);
 }
 
-/**
- * SRS-67: Memetakan status Midtrans ke status internal ('pending' | 'success' | 'failed').
- */
 export function mapMidtransStatus(transactionStatus, fraudStatus) {
   const tx = String(transactionStatus || '').toLowerCase();
   const fraud = String(fraudStatus || '').toLowerCase();
@@ -52,18 +45,12 @@ export function mapMidtransStatus(transactionStatus, fraudStatus) {
   return 'pending';
 }
 
-/**
- * SRS-69: Mengecek apakah attempt aktif dapat dilanjutkan (masih pending & memiliki redirectUrl).
- */
 export function canResumeAttempt(bill, attempt) {
   if (!bill || bill.status === 'paid') return false;
   if (!attempt) return false;
   return attempt.status === 'pending' && typeof attempt.redirectUrl === 'string' && attempt.redirectUrl.length > 0;
 }
 
-/**
- * SRS-69: Mengecek apakah diperbolehkan membuat attempt baru untuk tagihan.
- */
 export function canCreateNewAttempt(bill, activeAttempt, nowMs = Date.now()) {
   if (!bill || bill.status === 'paid') return false;
   if (!bill.activeOrderId) return true;
@@ -80,17 +67,13 @@ export function canCreateNewAttempt(bill, activeAttempt, nowMs = Date.now()) {
   return false;
 }
 
-/**
- * Memastikan nominal gross_amount dari webhook cocok dengan amountIdr tagihan.
- */
+
 export function matchesGrossAmount(grossAmount, expectedAmountIdr) {
   const parsed = Number(grossAmount);
   return Number.isFinite(parsed) && Math.round(parsed) === Math.round(Number(expectedAmountIdr));
 }
 
-/**
- * Membuat ID order unik yang tetap berada dalam batas panjang Midtrans (<= 50 karakter).
- */
+
 export function generateOrderId(billId, nowMs = Date.now()) {
   const suffix = nowMs.toString(36).toUpperCase();
   const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
@@ -98,10 +81,7 @@ export function generateOrderId(billId, nowMs = Date.now()) {
   return `HDR-${cleanBill}-${suffix}${rand}`.slice(0, 50);
 }
 
-/**
- * SRS-64 & SRS-73: Memanggil Midtrans Snap API untuk membuat transaksi pembayaran.
- * Server Key hanya dipakai di backend dan tidak pernah dikembalikan ke pemanggil.
- */
+
 export async function createSnapTransaction({
   serverKey,
   isProduction = false,
@@ -166,10 +146,7 @@ export async function createSnapTransaction({
   }
 }
 
-/**
- * SRS-67 & SRS-73: Memeriksa status transaksi langsung ke Midtrans API (/v2/{orderId}/status)
- * sebagai sinkronisasi resmi ketika webhook belum diterima (mis. saat uji lokal tanpa tunnel).
- */
+
 export async function fetchMidtransTransactionStatus({
   serverKey,
   isProduction = false,

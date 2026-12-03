@@ -13,14 +13,7 @@ const defaultClock = {
   fromMillis: (ms) => new Date(ms),
 };
 
-/**
- * SRS-57, SRS-58, SRS-60:
- * Memproses dokumen attendance/{attendanceId} secara atomik di backend menggunakan waktu server.
- * - Memeriksa bahwa izin tidak berstatus 'approved'
- * - Menghitung 'on_time' vs 'late' dari checkedInAt server vs scheduledStartAt + graceMinutes
- * - Menulis timeliness pada attendance/{attendanceId}
- * - Jika 'late', membuat tepat satu fineBills/{attendanceId} dan event notifikasi untuk Elza
- */
+
 export async function processAttendanceRecord(db, attendanceId, options = {}) {
   const { requesterUid = null, fineAmountIdr, clock = defaultClock } = options;
   const amountIdr = resolveFineAmountIdr(fineAmountIdr ?? process.env.FINE_AMOUNT_IDR);
@@ -55,7 +48,6 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
       throw new Error('Data sesi presensi tidak ditemukan.');
     }
 
-    // SRS-59 / SRS-58: Izin disetujui tidak menghasilkan tagihan
     if (permissionSnap.exists && permissionSnap.data()?.status === 'approved') {
       if (attendance.evaluationPending === true) transaction.update(attendanceRef, { evaluationPending: false });
       return {
@@ -66,7 +58,6 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
       };
     }
 
-    // Jika sudah pernah dievaluasi dan (bukan late atau tagihan sudah ada), kembalikan secara idempoten
     if (attendance.timeliness && (attendance.timeliness === 'on_time' || fineBillSnap.exists)) {
       if (attendance.evaluationPending === true) transaction.update(attendanceRef, { evaluationPending: false });
       return {

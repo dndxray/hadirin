@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import Svg, { Circle, Ellipse, Path, Rect } from 'react-native-svg';
 
-// Ilustrasi karakter bawaan, digambar murni dengan SVG (tanpa file gambar).
-// Latar bulat berwarna diberikan oleh ProfileAvatar.
 const INK = '#1B2A4E';
 const SHIRT = '#2F5AA8';
 const BLUSH = '#FF8FA3';

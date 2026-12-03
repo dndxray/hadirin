@@ -27,9 +27,7 @@ export function resolveWibSessionTime(session, boundary) {
   return midnight === null ? null : midnight - wibOffsetMs + (Number(clock[1]) * 60 + Number(clock[2])) * 60_000;
 }
 
-/**
- * Mengubah nilai waktu (Firestore Timestamp, Date, number ms, atau string ISO) ke epoch ms.
- */
+
 export function toMillis(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime();
@@ -48,10 +46,6 @@ export function toMillis(value) {
   return null;
 }
 
-/**
- * Menentukan waktu mulai terjadwal (dalam ms) dari dokumen sesi.
- * Prioritas: scheduledStartAt -> opensAt -> dateTimestamp + startTime.
- */
 export function resolveScheduledStartMs(session) {
   if (!session || typeof session !== 'object') return null;
 
@@ -61,19 +55,13 @@ export function resolveScheduledStartMs(session) {
   return resolveWibSessionTime(session, 'start');
 }
 
-/**
- * Mengambil graceMinutes yang berlaku pada sesi (disalin saat sesi dibuka) atau fallback lab.
- */
+
 export function resolveGraceMinutes(session, lab) {
   const raw = session?.graceMinutes !== undefined ? session.graceMinutes : lab?.graceMinutes;
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0;
   return Math.floor(raw);
 }
 
-/**
- * SRS-57: Ambang tepat waktu adalah jam mulai sesi ditambah toleransi lab.
- * Bandingkan waktu check-in server dengan ambang itu. Melewati ambang berarti terlambat.
- */
 export function evaluateTimeliness(checkedInAtMs, scheduledStartAtMs, graceMinutes = 0) {
   if (!Number.isFinite(checkedInAtMs)) {
     throw new Error('Waktu check-in server tidak valid.');
@@ -92,9 +80,7 @@ export function evaluateTimeliness(checkedInAtMs, scheduledStartAtMs, graceMinut
   };
 }
 
-/**
- * Mengambil nominal denda valid (integer rupiah > 0).
- */
+
 export function resolveFineAmountIdr(rawAmount) {
   const parsed = Number(rawAmount);
   if (Number.isInteger(parsed) && parsed > 0) return parsed;
