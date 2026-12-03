@@ -1,6 +1,7 @@
 import {
   Timestamp,
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -198,6 +199,57 @@ function toScheduledSession(input: Record<string, unknown>): ScheduledSessionInp
   };
 }
 
+async function resolveScopeParticipants(courseId: string, labId: string, classId?: string) {
+  const assignSnap = await getDocs(
+    query(
+      collection(db, 'labAssignments'),
+      where('role', '==', 'praktikan'),
+      where('courseId', '==', courseId),
+      where('labId', '==', labId),
+    ),
+  );
+  const filteredAssigns = assignSnap.docs.filter((d) => !classId || d.data().classId === classId);
+  const uids = [...new Set(filteredAssigns.map((d) => String(d.data().uid ?? '')).filter(Boolean))];
+  if (uids.length === 0) {
+    return { uids: [] as string[], participantSnapshots: [] as { uid: string; name: string; nim: string }[] };
+  }
+  const profiles = await readProfiles({ courseId, uids });
+  const profileMap = new Map(profiles.map((p) => [p.uid, p]));
+  const participantSnapshots = uids.map((uid) => ({
+    uid,
+    name: profileMap.get(uid)?.name ?? 'Praktikan',
+    nim: profileMap.get(uid)?.nim ?? '-',
+  }));
+  return { uids, participantSnapshots };
+}
+
+async function assertNoActiveSessionConflict(
+  uid: string,
+  labId: string,
+  excludeSessionId?: string,
+): Promise<void> {
+  const nowMs = Date.now();
+  const [labSnap, assistantSnap] = await Promise.all([
+    getDocs(query(collection(db, 'sessions'), where('labId', '==', labId))),
+    getDocs(query(collection(db, 'sessions'), where('assistantId', '==', uid))),
+  ]);
+  const seen = new Set<string>();
+  for (const snap of [...labSnap.docs, ...assistantSnap.docs]) {
+    if (snap.id === excludeSessionId || seen.has(snap.id)) continue;
+    seen.add(snap.id);
+    const data = snap.data();
+    if (normalizeSessionStatus(data.status) !== 'open') continue;
+    const schedule = getSessionSchedule(data);
+    if (!schedule || schedule.end.getTime() > nowMs) {
+      throw new Error(
+        data.labId === labId
+          ? 'Masih ada sesi lain yang sedang aktif di laboratorium ini. Tutup sesi tersebut terlebih dahulu.'
+          : 'Kamu masih memiliki sesi lain yang sedang aktif. Tutup sesi tersebut terlebih dahulu.',
+      );
+    }
+  }
+}
+
 export async function createSessions(inputs: SessionInput[], requestId: string): Promise<string[]> {
   try {
     const result = await callBackendJson<{ ids: string[] }>('/api/sessions/schedule', {
@@ -212,24 +264,33 @@ export async function createSessions(inputs: SessionInput[], requestId: string):
     if (!user) throw new Error('Autentikasi diperlukan untuk membuat sesi.');
     try {
       const ids: string[] = [];
+      const createdRanges: { startMs: number; endMs: number }[] = [];
+      const assistantSnap = await getDocs(
+        query(collection(db, 'sessions'), where('assistantId', '==', user.uid)),
+      );
+      const rosterCache = new Map<string, Awaited<ReturnType<typeof resolveScopeParticipants>>>();
       for (const input of inputs) {
         const scheduled = toScheduledSession(input as unknown as Record<string, unknown>);
         if (!scheduled.labId || !scheduled.courseId) {
           throw new Error('Mata kuliah dan laboratorium sesi wajib dipilih.');
         }
-        const existingSnap = await getDocs(
-          query(collection(db, 'sessions'), where('assistantId', '==', user.uid), where('labId', '==', scheduled.labId)),
+        const labSnap = await getDocs(
+          query(collection(db, 'sessions'), where('labId', '==', scheduled.labId)),
         );
-        const hasConflict = existingSnap.docs.some((d) => {
+        const hasConflict = [...assistantSnap.docs, ...labSnap.docs].some((d) => {
           const data = d.data();
-          const st = normalizeSessionStatus(data.status);
-          if (st === 'closed') return false;
-          const sRange = getSessionSchedule(data, false);
+          const sRange = getSessionSchedule(data);
           if (!sRange) return false;
           return scheduled.startMs < sRange.end.getTime() && scheduled.endMs > sRange.start.getTime();
-        });
+        }) || createdRanges.some((r) => scheduled.startMs < r.endMs && scheduled.endMs > r.startMs);
         if (hasConflict) {
-          throw new Error('Jadwal bentrok dengan sesi lain di laboratorium yang sama.');
+          throw new Error('Jadwal bentrok dengan sesi lain di laboratorium atau jam yang sama.');
+        }
+        const scopeKey = `${scheduled.courseId}::${scheduled.labId}::${scheduled.classId ?? ''}`;
+        let roster = rosterCache.get(scopeKey);
+        if (!roster) {
+          roster = await resolveScopeParticipants(scheduled.courseId, scheduled.labId, scheduled.classId);
+          rosterCache.set(scopeKey, roster);
         }
         const ref = await addDoc(collection(db, 'sessions'), {
           courseName: input.courseName,
@@ -244,7 +305,8 @@ export async function createSessions(inputs: SessionInput[], requestId: string):
           assistantName: user.displayName || 'Asprak',
           assistantId: user.uid,
           status: 'upcoming',
-          participantIds: [],
+          participantIds: roster.uids,
+          participantSnapshots: roster.participantSnapshots,
           date: Timestamp.fromMillis(scheduled.startMs),
           dateTimestamp: Timestamp.fromMillis(scheduled.startMs),
           startTime: input.startTime ?? '',
@@ -257,6 +319,7 @@ export async function createSessions(inputs: SessionInput[], requestId: string):
           labId: scheduled.labId,
           createdAt: serverTimestamp(),
         });
+        createdRanges.push({ startMs: scheduled.startMs, endMs: scheduled.endMs });
         ids.push(ref.id);
       }
       return ids;
@@ -288,6 +351,9 @@ export async function updateSession(sessionId: string, input: Partial<SessionInp
     if (!isBackendUnavailableError(error)) throw error;
     const scheduled = toScheduledSession(merged);
     try {
+      const roster = scheduled.courseId && scheduled.labId
+        ? await resolveScopeParticipants(scheduled.courseId, scheduled.labId, scheduled.classId)
+        : null;
       await updateDoc(doc(db, 'sessions', sessionId), {
         ...(input.courseName !== undefined ? { courseName: input.courseName } : {}),
         ...(input.courseId !== undefined ? { courseId: input.courseId } : {}),
@@ -300,6 +366,7 @@ export async function updateSession(sessionId: string, input: Partial<SessionInp
         ...(input.labId !== undefined ? { labId: input.labId } : {}),
         ...(input.startTime !== undefined ? { startTime: input.startTime } : {}),
         ...(input.endTime !== undefined ? { endTime: input.endTime } : {}),
+        ...(roster ? { participantIds: roster.uids, participantSnapshots: roster.participantSnapshots } : {}),
         date: Timestamp.fromMillis(scheduled.startMs),
         dateTimestamp: Timestamp.fromMillis(scheduled.startMs),
         opensAt: Timestamp.fromMillis(scheduled.startMs),
@@ -332,37 +399,36 @@ export async function setSessionStatus(sessionId: string, newStatus: 'open' | 'c
         const sessionSnap = await getDoc(sessionRef);
         if (!sessionSnap.exists()) throw new Error('Sesi praktikum tidak ditemukan.');
         const session = sessionSnap.data();
+        const storedStatus = normalizeSessionStatus(session.status);
+        if (storedStatus !== 'upcoming' && storedStatus !== 'closed' && storedStatus !== 'open') {
+          throw new Error('Status sesi tidak dapat dibuka.');
+        }
+        const schedule = getSessionSchedule(session);
+        const nowMs = Date.now();
+        if (!schedule || nowMs < schedule.start.getTime() || nowMs >= schedule.end.getTime()) {
+          throw new Error('Sesi hanya dapat dibuka selama rentang jam terjadwal WIB.');
+        }
+        await assertNoActiveSessionConflict(user.uid, String(session.labId ?? ''), sessionId);
         const labSnap = await getDoc(doc(db, 'labs', String(session.labId ?? '')));
         if (!labSnap.exists()) throw new Error('Laboratorium sesi tidak ditemukan.');
         const lab = labSnap.data();
-        const assignSnap = await getDocs(
-          query(
-            collection(db, 'labAssignments'),
-            where('role', '==', 'praktikan'),
-            where('courseId', '==', session.courseId),
-            where('labId', '==', session.labId),
-          ),
+        const { uids, participantSnapshots } = await resolveScopeParticipants(
+          String(session.courseId ?? ''),
+          String(session.labId ?? ''),
+          typeof session.classId === 'string' ? session.classId : undefined,
         );
-        const filteredAssigns = assignSnap.docs.filter((d) =>
-          !session.classId || d.data().classId === session.classId,
-        );
-        const uids = [...new Set(filteredAssigns.map((d) => String(d.data().uid ?? '')).filter(Boolean))];
         if (uids.length === 0) {
           throw new Error('Belum ada praktikan yang ditempatkan di lab & kelas sesi ini.');
         }
-        const profiles = await readProfiles({ courseId: String(session.courseId), uids });
-        const profileMap = new Map(profiles.map((p) => [p.uid, p]));
-        const participantSnapshots = uids.map((uid) => ({
-          uid,
-          name: profileMap.get(uid)?.name ?? 'Praktikan',
-          nim: profileMap.get(uid)?.nim ?? '',
-        }));
         const graceMinutes = typeof lab.graceMinutes === 'number' ? lab.graceMinutes : 0;
         await updateDoc(sessionRef, {
           status: 'open',
           participantIds: uids,
           participantSnapshots,
-          openedAt: serverTimestamp(),
+          openedAt: session.openedAt ?? serverTimestamp(),
+          ...(storedStatus === 'closed'
+            ? { reopenedAt: serverTimestamp(), closedAt: deleteField(), closedByUid: deleteField() }
+            : {}),
           openedByUid: user.uid,
           attendanceRadiusMeters: lab.radiusMeters,
           graceMinutes,

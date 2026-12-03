@@ -531,7 +531,7 @@ export default function DetailSesiScreen() {
   const finished = isSessionFinished(session, nowDate);
   const schedule = getSessionSchedule(session);
   const notStarted = !!schedule && nowDate < schedule.start;
-  const toggleBlocked = finished || notStarted || status === 'closed';
+  const toggleBlocked = finished || notStarted;
 
   const participantIds: string[] = session.participantIds ?? [];
   const unmappedCount = Math.max(0, participantIds.length - roster.length);
@@ -566,11 +566,13 @@ export default function DetailSesiScreen() {
 
   const toggleLabel = status === 'open'
     ? 'Tutup Sesi'
-    : finished || status === 'closed'
+    : finished
       ? 'Sesi Telah Berakhir'
       : notStarted
         ? `Buka Sesi (mulai ${startDisplay})`
-        : 'Buka Sesi';
+        : status === 'closed'
+          ? 'Buka Kembali Sesi'
+          : 'Buka Sesi';
 
   // Ringkasan kehadiran (khusus asisten)
   const total = rows.length;
@@ -985,13 +987,15 @@ export default function DetailSesiScreen() {
         visible={showConfirm}
         tone={status === 'open' ? 'danger' : 'primary'}
         icon={status === 'open' ? 'lock-closed' : 'checkmark'}
-        title={status === 'open' ? 'Tutup Sesi?' : 'Buka Sesi?'}
+        title={status === 'open' ? 'Tutup Sesi?' : status === 'closed' ? 'Buka Kembali Sesi?' : 'Buka Sesi?'}
         message={
           status === 'open'
             ? 'Apakah Anda yakin ingin menutup sesi praktikum ini? Praktikan tidak dapat presensi lagi.'
-            : 'Apakah Anda yakin ingin membuka sesi praktikum ini?'
+            : status === 'closed'
+              ? 'Jam praktikum masih berjalan. Apakah Anda yakin ingin membuka kembali sesi ini agar praktikan dapat presensi?'
+              : 'Apakah Anda yakin ingin membuka sesi praktikum ini?'
         }
-        confirmLabel={status === 'open' ? 'Ya, Tutup Sesi' : 'Ya, Buka Sesi'}
+        confirmLabel={status === 'open' ? 'Ya, Tutup Sesi' : status === 'closed' ? 'Ya, Buka Kembali' : 'Ya, Buka Sesi'}
         cancelLabel="Nanti Saja"
         onConfirm={() => void executeToggle()}
         onCancel={() => setShowConfirm(false)}

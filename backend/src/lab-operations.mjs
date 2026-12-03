@@ -55,6 +55,47 @@ function overlaps(start, end, otherStart, otherEnd) {
   return start < otherEnd && end > otherStart;
 }
 
+async function buildParticipantRoster(db, tx, uids, { strictPraktikan = false, userReads = null } = {}) {
+  const cleanUids = [...new Set(uids.filter(validId))];
+  if (!cleanUids.length) return { participantIds: [], participantSnapshots: [] };
+  const missing = userReads ? cleanUids.filter((id) => !userReads.has(`users/${id}`)) : cleanUids;
+  const fetched = missing.length ? await tx.getAll(...missing.map((id) => db.doc(`users/${id}`))) : [];
+  const docMap = new Map(fetched.map((snap) => [snap.id, snap]));
+  if (userReads) {
+    for (const id of cleanUids) {
+      if (!docMap.has(id) && userReads.has(`users/${id}`)) {
+        docMap.set(id, await userReads.get(`users/${id}`));
+      }
+    }
+  }
+  const participantIds = [];
+  const participantSnapshots = [];
+  for (const id of cleanUids) {
+    const profile = docMap.get(id);
+    const data = profile?.data();
+    if (!hasRole(data, 'praktikan')) {
+      if (strictPraktikan) fail(409, 'Penempatan peserta berisi akun praktikan yang tidak valid.');
+      continue;
+    }
+    participantIds.push(id);
+    participantSnapshots.push({
+      uid: id,
+      name: String(data.name ?? 'Praktikan'),
+      nim: String(data.nim ?? '-'),
+      ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
+      ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}),
+    });
+  }
+  return { participantIds, participantSnapshots };
+}
+
+function sameScope(sessionData, scope) {
+  return sessionData?.status === 'upcoming'
+    && sessionData?.courseId === scope.courseId
+    && sessionData?.classId === scope.classId
+    && sessionData?.labId === scope.labId;
+}
+
 export async function openScheduledSession(db, uid, id, { now = Date.now } = {}) {
   if (!validId(id)) fail(400, 'ID sesi tidak valid.');
   const ref = db.doc(`sessions/${id}`);
@@ -64,32 +105,62 @@ export async function openScheduledSession(db, uid, id, { now = Date.now } = {})
     assertAssistant(user.data());
     if (!session || session.assistantId !== uid) fail(403, 'Sesi ini dikelola Asprak lain.');
     if (session.status === 'open') return;
-    if (session.status !== 'upcoming') fail(409, 'Hanya sesi yang menunggu yang dapat dibuka.');
+    if (!['upcoming', 'closed'].includes(session.status)) {
+      fail(409, 'Hanya sesi yang menunggu atau ditutup dalam rentang jadwal yang dapat dibuka.');
+    }
     const { courseId, classId, labId } = session;
     const interval = resolveInterval(session);
     if (!interval || ![courseId, classId, labId].every(validId)) fail(409, 'Perbarui jadwal dan penempatan sesi sebelum membukanya.');
     const [start, end] = interval;
-    if (now() < start || now() >= end) fail(409, 'Sesi hanya dapat dibuka selama rentang jam terjadwal WIB.');
+    const currentNow = now();
+    if (currentNow < start || currentNow >= end) {
+      fail(
+        409,
+        session.status === 'closed' && currentNow >= end
+          ? 'Sesi sudah melewati jam selesai dan tidak dapat dibuka kembali.'
+          : 'Sesi hanya dapat dibuka selama rentang jam terjadwal WIB.',
+      );
+    }
     const lock = db.doc(`labOperationLocks/${labId}`);
-    const [labDoc, classDoc, assignment, roster] = await Promise.all([
+    const assistantLock = db.doc(`labOperationLocks/asprak_${uid}`);
+    const [labDoc, classDoc, assignment, roster, labSessions, assistantSessions] = await Promise.all([
       tx.get(db.doc(`labs/${labId}`)), tx.get(db.doc(`classes/${classId}`)),
       tx.get(db.doc(`labAssignments/${courseId}_asprak_${uid}`)),
       tx.get(db.collection('labAssignments').where('courseId', '==', courseId).where('classId', '==', classId)
-        .where('labId', '==', labId).where('role', '==', 'praktikan')), tx.get(lock),
+        .where('labId', '==', labId).where('role', '==', 'praktikan')),
+      tx.get(db.collection('sessions').where('labId', '==', labId)),
+      tx.get(db.collection('sessions').where('assistantId', '==', uid)),
+      tx.get(lock),
+      tx.get(assistantLock),
     ]);
+    const activeCheckNow = now();
+    const otherDocs = new Map([...labSessions.docs, ...assistantSessions.docs].map((doc) => [doc.id, doc]));
+    const staleOpenRefs = [];
+    for (const other of otherDocs.values()) {
+      if (other.id === id) continue;
+      const otherData = other.data();
+      if (otherData?.status !== 'open') continue;
+      const otherInterval = resolveInterval(otherData);
+      if (!otherInterval || otherInterval[1] > activeCheckNow) {
+        fail(
+          409,
+          otherData?.labId === labId
+            ? 'Masih ada sesi lain yang sedang aktif di laboratorium ini. Tutup sesi tersebut terlebih dahulu.'
+            : 'Kamu masih memiliki sesi lain yang sedang aktif. Tutup sesi tersebut terlebih dahulu.',
+        );
+      }
+      staleOpenRefs.push(other.ref);
+    }
     const lab = labDoc.data();
     if (lab?.courseId !== courseId || assignment.get('labId') !== labId || classDoc.get('courseId') !== courseId) {
       fail(409, 'Penempatan Asprak, kelas, atau laboratorium sudah berubah. Hubungi Aslab.');
     }
-    const participantIds = [...new Set(roster.docs.map((doc) => doc.get('uid')).filter(validId))];
-    if (!participantIds.length || participantIds.length > 500) fail(409, 'Jumlah peserta sesi harus antara 1 dan 500.');
-    const profiles = await tx.getAll(...participantIds.map((id) => db.doc(`users/${id}`)));
-    const participantSnapshots = profiles.map((profile) => {
-      const data = profile.data();
-      if (!hasRole(data, 'praktikan')) fail(409, 'Penempatan peserta berisi akun praktikan yang tidak valid.');
-      return { uid: profile.id, name: String(data.name ?? 'Praktikan'), nim: String(data.nim ?? '-'),
-        ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
-        ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}) };
+    const rawParticipantIds = [...new Set(roster.docs.map((doc) => doc.get('uid')).filter(validId))];
+    if (!rawParticipantIds.length || rawParticipantIds.length > 500) {
+      fail(409, 'Jumlah peserta sesi harus antara 1 dan 500.');
+    }
+    const { participantIds, participantSnapshots } = await buildParticipantRoster(db, tx, rawParticipantIds, {
+      strictPraktikan: true,
     });
     const graceMinutes = lab.graceMinutes ?? 0;
     if (typeof lab.name !== 'string' || !lab.name.trim() || !Number.isFinite(graceMinutes) || graceMinutes < 0 || graceMinutes > 120
@@ -99,15 +170,30 @@ export async function openScheduledSession(db, uid, id, { now = Date.now } = {})
     }
     const stamp = FieldValue.serverTimestamp();
     if (now() >= end) fail(409, 'Sesi sudah melewati jam selesai.');
+    for (const staleRef of staleOpenRefs) {
+      tx.update(staleRef, { status: 'closed', updatedAt: stamp });
+    }
     tx.update(ref, {
-      status: 'open', participantIds, participantSnapshots, openedAt: stamp, openedByUid: uid,
-      scheduledStartAt: Timestamp.fromMillis(start), scheduledEndAt: Timestamp.fromMillis(end),
-      attendanceRadiusMeters: lab.radiusMeters, graceMinutes,
-      labSnapshot: { id: labId, courseId, name: lab.name, locationLabel: lab.locationLabel ?? '', latitude: lab.latitude,
-        longitude: lab.longitude, radiusMeters: lab.radiusMeters, graceMinutes },
+      status: 'open',
+      participantIds,
+      participantSnapshots,
+      openedAt: session.openedAt ?? stamp,
+      ...(session.status === 'closed'
+        ? { reopenedAt: stamp, closedAt: FieldValue.delete(), closedByUid: FieldValue.delete() }
+        : {}),
+      openedByUid: uid,
+      scheduledStartAt: Timestamp.fromMillis(start),
+      scheduledEndAt: Timestamp.fromMillis(end),
+      attendanceRadiusMeters: lab.radiusMeters,
+      graceMinutes,
+      labSnapshot: {
+        id: labId, courseId, name: lab.name, locationLabel: lab.locationLabel ?? '', latitude: lab.latitude,
+        longitude: lab.longitude, radiusMeters: lab.radiusMeters, graceMinutes,
+      },
       updatedAt: stamp,
     });
     tx.set(lock, { updatedAt: stamp });
+    tx.set(assistantLock, { updatedAt: stamp });
   });
   return { opened: true };
 }
@@ -131,22 +217,60 @@ export async function saveScheduledSessions(db, uid, body, { now = Date.now } = 
     ]);
     const profile = profileDoc.data();
     assertAssistant(profile);
+    const currentNow = now();
     const stored = current.map((doc) => doc.data());
     if (editing && !stored[0]) fail(404, 'Sesi praktikum tidak ditemukan.');
     if (editing && stored[0].assistantId !== uid) fail(403, 'Sesi ini dikelola Asprak lain.');
-    if (editing && (stored[0].status !== 'upcoming' || (resolveInterval(stored[0])?.[0] ?? 0) <= now())) {
+    if (editing && (stored[0].status !== 'upcoming' || (resolveInterval(stored[0])?.[0] ?? 0) <= currentNow)) {
       fail(409, 'Hanya sesi yang belum dimulai yang dapat diubah.');
     }
 
     const labIds = [...new Set([...items.map((item) => item.labId), ...(editing ? [stored[0].labId] : [])])].sort();
     if (!labIds.every(validId)) fail(400, 'Dokumen sesi belum memiliki laboratorium yang valid.');
     const locks = labIds.map((id) => db.doc(`labOperationLocks/${id}`));
-    const byLab = new Map(await Promise.all(labIds.map(async (id, index) => {
-      const [lab, sessions] = await Promise.all([
-        tx.get(db.doc(`labs/${id}`)), tx.get(db.collection('sessions').where('labId', '==', id)), tx.get(locks[index]),
-      ]);
-      return [id, { lab: lab.data(), sessions: sessions.docs }];
-    })));
+    const assistantLock = db.doc(`labOperationLocks/asprak_${uid}`);
+    const [labEntries, assistantSessions] = await Promise.all([
+      Promise.all(labIds.map(async (id, index) => {
+        const [lab, sessions] = await Promise.all([
+          tx.get(db.doc(`labs/${id}`)),
+          tx.get(db.collection('sessions').where('labId', '==', id)),
+          tx.get(locks[index]),
+        ]);
+        return [id, { lab: lab.data(), sessions: sessions.docs }];
+      })),
+      tx.get(db.collection('sessions').where('assistantId', '==', uid)),
+      tx.get(assistantLock),
+    ]);
+    const byLab = new Map(labEntries);
+
+    const uniqueScopes = [...new Map(
+      items.map((item) => [`${item.courseId}::${item.classId}::${item.labId}`, {
+        courseId: item.courseId, classId: item.classId, labId: item.labId,
+      }]),
+    ).entries()];
+    const rosterSnaps = await Promise.all(uniqueScopes.map(async ([key, scope]) => [
+      key,
+      await tx.get(
+        db.collection('labAssignments')
+          .where('courseId', '==', scope.courseId)
+          .where('classId', '==', scope.classId)
+          .where('labId', '==', scope.labId)
+          .where('role', '==', 'praktikan'),
+      ),
+    ]));
+    const scopeUids = new Map(rosterSnaps.map(([key, snap]) => [
+      key,
+      [...new Set(snap.docs.map((doc) => doc.get('uid')).filter(validId))].slice(0, 500),
+    ]));
+    const allRosterUids = [...new Set([...scopeUids.values()].flat())];
+    const userDocs = allRosterUids.length
+      ? await tx.getAll(...allRosterUids.map((id) => db.doc(`users/${id}`)))
+      : [];
+    const userReads = new Map(userDocs.map((doc) => [`users/${doc.id}`, Promise.resolve(doc)]));
+    const rosterByScope = new Map(await Promise.all(uniqueScopes.map(async ([key]) => [
+      key,
+      await buildParticipantRoster(db, tx, scopeUids.get(key) ?? [], { userReads }),
+    ])));
 
     const metadata = await Promise.all(items.map(async (item) => {
       const { courseId, classId, labId } = item;
@@ -159,7 +283,16 @@ export async function saveScheduledSessions(db, uid, body, { now = Date.now } = 
         fail(400, 'Kelas dan laboratorium harus berasal dari mata kuliah yang dipilih.');
       }
       if (placement.get('labId') !== labId) fail(403, 'Kamu belum ditempatkan di laboratorium tersebut.');
-      return { lab, className: classDoc.get('name') ?? classId, courseName: course.get('name') ?? courseId };
+      const roster = rosterByScope.get(`${courseId}::${classId}::${labId}`) ?? {
+        participantIds: [],
+        participantSnapshots: [],
+      };
+      return {
+        lab,
+        className: classDoc.get('name') ?? classId,
+        courseName: course.get('name') ?? courseId,
+        ...roster,
+      };
     }));
 
     for (const [index, item] of items.entries()) {
@@ -171,24 +304,34 @@ export async function saveScheduledSessions(db, uid, body, { now = Date.now } = 
           && stored[index].description === item.description)) {
         fail(409, 'Permintaan ini sudah tersimpan dengan jadwal yang berbeda. Muat ulang daftar sesi.');
       }
-      const conflicts = byLab.get(item.labId).sessions.some((snapshot) => {
+      const labConflicts = byLab.get(item.labId).sessions.some((snapshot) => {
         if (ids.includes(snapshot.id)) return false;
         const interval = resolveInterval(snapshot.data());
         return interval && overlaps(item.startMs, item.endMs, ...interval);
       }) || items.slice(0, index).some((earlier) => (
-        earlier.labId === item.labId && overlaps(item.startMs, item.endMs, earlier.startMs, earlier.endMs)
+        overlaps(item.startMs, item.endMs, earlier.startMs, earlier.endMs)
       ));
-      if (conflicts) {
+      if (labConflicts) {
         const day = dateFormatter.format(item.startMs);
         fail(409, `Jadwal bentrok di ${metadata[index].lab.name} pada ${day}. Pilih jam lain.`);
+      }
+      const assistantConflicts = assistantSessions.docs.some((snapshot) => {
+        if (ids.includes(snapshot.id)) return false;
+        const interval = resolveInterval(snapshot.data());
+        return interval && overlaps(item.startMs, item.endMs, ...interval);
+      });
+      if (assistantConflicts) {
+        const day = dateFormatter.format(item.startMs);
+        fail(409, `Jadwal bentrok dengan sesi lain yang kamu ampu pada ${day}. Pilih jam lain.`);
       }
     }
 
     const stamp = FieldValue.serverTimestamp();
     locks.forEach((ref) => tx.set(ref, { updatedAt: stamp }));
+    tx.set(assistantLock, { updatedAt: stamp });
     for (const [index, item] of items.entries()) {
       if (!editing && stored[index]) continue;
-      const { lab, className, courseName } = metadata[index];
+      const { lab, className, courseName, participantIds, participantSnapshots } = metadata[index];
       const start = wibParts(item.startMs);
       const end = wibParts(item.endMs);
       const date = Timestamp.fromMillis(Date.parse(`${start.day}T00:00:00+07:00`));
@@ -200,6 +343,7 @@ export async function saveScheduledSessions(db, uid, body, { now = Date.now } = 
         description: item.description, date, dateTimestamp: date, dateLabel: dateFormatter.format(item.startMs),
         startTime: start.time, endTime: end.time, timeRange: `${start.time}–${end.time} WIB`,
         opensAt: startAt, closesAt: endAt, scheduledStartAt: startAt, scheduledEndAt: endAt,
+        participantIds, participantSnapshots,
       };
       if (editing) {
         const previous = stored[index];
@@ -215,7 +359,7 @@ export async function saveScheduledSessions(db, uid, body, { now = Date.now } = 
         });
       } else tx.create(sessionRefs[index], {
         ...data, assistantId: uid, assistantName: profile.name || 'Asprak', status: 'upcoming',
-        participantIds: [], qrToken: randomBytes(24).toString('base64url'), createdAt: stamp,
+        qrToken: randomBytes(24).toString('base64url'), createdAt: stamp,
       });
     }
   });
@@ -319,11 +463,48 @@ export async function savePlacements(db, actor, items) {
       } else if (previous) skipped += 1;
       else writes.push({ lock, ref, data });
     }
+    const praktikanScopes = new Map();
+    for (const { data } of writes) {
+      if (data.role !== 'praktikan') continue;
+      const key = `${data.courseId}::${data.classId}::${data.labId}`;
+      const list = praktikanScopes.get(key) ?? [];
+      list.push(data.uid);
+      praktikanScopes.set(key, list);
+    }
+    const scopeSyncs = [];
+    if (praktikanScopes.size > 0) {
+      const scopeEntries = await Promise.all([...praktikanScopes.entries()].map(async ([key, addedUids]) => {
+        const [courseId, classId, labId] = key.split('::');
+        const [sessionsSnap, rosterSnap] = await Promise.all([
+          tx.get(db.collection('sessions').where('labId', '==', labId)),
+          tx.get(
+            db.collection('labAssignments')
+              .where('courseId', '==', courseId)
+              .where('classId', '==', classId)
+              .where('labId', '==', labId)
+              .where('role', '==', 'praktikan'),
+          ),
+        ]);
+        const targetSessions = sessionsSnap.docs.filter((doc) => sameScope(doc.data(), { courseId, classId, labId }));
+        if (!targetSessions.length) return null;
+        const mergedUids = [...new Set([...rosterSnap.docs.map((doc) => doc.get('uid')), ...addedUids])].slice(0, 500);
+        const roster = await buildParticipantRoster(db, tx, mergedUids, { userReads: reads });
+        return { targetSessions, ...roster };
+      }));
+      for (const entry of scopeEntries) {
+        if (entry) scopeSyncs.push(entry);
+      }
+    }
     const stamp = FieldValue.serverTimestamp();
     const locks = new Map();
     for (const { lock, ref, data } of writes) {
       tx.create(ref, { ...data, effectiveAt: stamp });
       locks.set(lock.path, lock);
+    }
+    for (const { targetSessions, participantIds, participantSnapshots } of scopeSyncs) {
+      for (const sessionDoc of targetSessions) {
+        tx.update(sessionDoc.ref, { participantIds, participantSnapshots, updatedAt: stamp });
+      }
     }
     for (const lock of locks.values()) tx.set(lock, { updatedAt: stamp });
     return { saved: writes.length, skipped, errors };
@@ -338,18 +519,51 @@ export async function movePlacement(db, actor, input) {
   const assignment = db.doc(`labAssignments/${assignmentId}`);
   const move = db.collection('assignmentMoves').doc();
   await db.runTransaction(async (tx) => {
+    const reads = new Map();
     const [profile, snap] = await Promise.all([tx.get(db.doc(`users/${actor}`)), tx.get(assignment)]);
     if (!hasRole(profile.data(), 'aslab')) fail(403, 'Penempatan hanya dapat dipindahkan oleh Aslab.');
     if (!snap.exists) fail(404, 'Penempatan tidak ditemukan.');
     const previous = snap.data();
     const { lock, ...target } = await validatePlacement(db, tx, actor, {
       ...previous, labId: toLabId, classId: toClassId || previous.classId,
-    });
+    }, reads);
     if (previous.labId === target.labId && previous.classId === target.classId) {
       fail(409, 'Lab dan kelas tujuan sama dengan penempatan saat ini.');
     }
     const oldLock = db.doc(`labOperationLocks/${previous.labId}`);
     if (oldLock.path !== lock.path) await tx.get(oldLock);
+    const scopeUpdates = [];
+    if (target.role === 'praktikan') {
+      const affectedScopes = [
+        { courseId: target.courseId, classId: previous.classId, labId: previous.labId, mode: 'remove' },
+        { courseId: target.courseId, classId: target.classId, labId: target.labId, mode: 'add' },
+      ];
+      const fetchedScopes = await Promise.all(affectedScopes.map(async (scope) => {
+        if (!validId(scope.classId) || !validId(scope.labId)) return null;
+        const [sessionsSnap, rosterSnap] = await Promise.all([
+          tx.get(db.collection('sessions').where('labId', '==', scope.labId)),
+          tx.get(
+            db.collection('labAssignments')
+              .where('courseId', '==', scope.courseId)
+              .where('classId', '==', scope.classId)
+              .where('labId', '==', scope.labId)
+              .where('role', '==', 'praktikan'),
+          ),
+        ]);
+        const targetSessions = sessionsSnap.docs.filter((doc) => sameScope(doc.data(), scope));
+        if (!targetSessions.length) return null;
+        const baseUids = rosterSnap.docs.map((doc) => doc.get('uid')).filter(validId);
+        const nextUids = scope.mode === 'remove'
+          ? baseUids.filter((id) => id !== target.uid)
+          : [...new Set([...baseUids, target.uid])].slice(0, 500);
+        return { targetSessions, nextUids };
+      }));
+      for (const entry of fetchedScopes) {
+        if (!entry) continue;
+        const roster = await buildParticipantRoster(db, tx, entry.nextUids, { userReads: reads });
+        scopeUpdates.push({ targetSessions: entry.targetSessions, ...roster });
+      }
+    }
     const stamp = FieldValue.serverTimestamp();
     tx.set(assignment, { ...target, effectiveAt: stamp });
     tx.create(move, {
@@ -359,6 +573,11 @@ export async function movePlacement(db, actor, input) {
       ...(target.classId ? { toClassId: target.classId } : {}),
       movedBy: actor, movedAt: stamp, ...(reason?.trim() ? { reason: reason.trim() } : {}),
     });
+    for (const { targetSessions, participantIds, participantSnapshots } of scopeUpdates) {
+      for (const sessionDoc of targetSessions) {
+        tx.update(sessionDoc.ref, { participantIds, participantSnapshots, updatedAt: stamp });
+      }
+    }
     tx.set(lock, { updatedAt: stamp });
     if (oldLock.path !== lock.path) tx.set(oldLock, { updatedAt: stamp });
   });
