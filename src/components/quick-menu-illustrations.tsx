@@ -9,16 +9,12 @@ export type QuickKind =
   | 'kelas'
   | 'izin'
   | 'tagihan'
-  | 'akun';
+  | 'akun'
+  | 'lab';
 
 const SIZE = 60;
 const TILE_BG = '#E4EDFE'; // latar biru muda polos, sama untuk semua ikon
 
-/**
- * Ikon menu cepat: ilustrasi berwarna di atas latar biru muda polos.
- * Dibuat dari View + Ionicons (tanpa aset gambar), ukuran 60x60.
- * Kalau nanti ada PNG/SVG dari Figma, cukup ganti isi tiap fungsi di bawah.
- */
 export function QuickIllustration({ kind }: { kind: QuickKind }) {
   return (
     <View style={styles.tile}>
@@ -30,6 +26,7 @@ export function QuickIllustration({ kind }: { kind: QuickKind }) {
       {kind === 'izin' ? <IzinArt /> : null}
       {kind === 'tagihan' ? <TagihanArt /> : null}
       {kind === 'akun' ? <AkunArt /> : null}
+      {kind === 'lab' ? <LabArt /> : null}
     </View>
   );
 }
@@ -156,6 +153,19 @@ function TagihanArt() {
       </View>
       <View style={[akun.badge, { backgroundColor: '#F59E0B' }]}>
         <Ionicons name="card" size={11} color="#FFFFFF" />
+      </View>
+    </>
+  );
+}
+
+function LabArt() {
+  return (
+    <>
+      <View style={akun.avatar}>
+        <Ionicons name="flask" size={24} color="#3B82F6" />
+      </View>
+      <View style={[akun.badge, { backgroundColor: '#22C55E' }]}>
+        <Ionicons name="settings" size={11} color="#FFFFFF" />
       </View>
     </>
   );

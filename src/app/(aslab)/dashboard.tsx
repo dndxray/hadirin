@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authColors } from '@/components/auth-ui';
 import { HomeIllustration } from '@/components/home-illustration';
+import { QuickIllustration, type QuickKind } from '@/components/quick-menu-illustrations';
 import { useAuth } from '@/context/auth-context';
 import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
 import { db } from '@/lib/firebase';
@@ -21,12 +22,15 @@ import { useLabs } from '../../../features/lab-management/use-labs';
 import { greeting } from '@/utils/home-format';
 import { getSessionSchedule, getSessionStatus } from '@/utils/session-status';
 
-function QuickAction({ icon, label, onPress }: { icon: any; label: string; onPress: () => void }) {
+function QuickAction({ kind, label, onPress }: { kind: QuickKind; label: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.quickItem, pressed && { opacity: 0.7 }]}>
-      <View style={styles.quickIconBg}>
-        <Ionicons name={icon} size={22} color={authColors.navy} />
-      </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [styles.quickItem, pressed && { opacity: 0.7 }]}
+    >
+      <QuickIllustration kind={kind} />
       <Text style={styles.quickLabel} numberOfLines={2}>{label}</Text>
     </Pressable>
   );
@@ -111,10 +115,10 @@ export default function AslabDashboardScreen() {
 
         {/* MENU CEPAT (GRID 4 KOLOM) */}
         <View style={styles.quickCard}>
-          <QuickAction icon="business-outline" label="Kelola Lab" onPress={() => router.push('/labs')} />
-          <QuickAction icon="people-outline" label="Penempatan" onPress={() => router.push('/distribusi')} />
-          <QuickAction icon="calendar-outline" label="Jadwal" onPress={() => router.push('/jadwal-lab' as any)} />
-          <QuickAction icon="cash-outline" label="Keuangan" onPress={() => router.push('/keuangan')} />
+          <QuickAction kind="lab" label="Kelola Lab" onPress={() => router.push('/labs')} />
+          <QuickAction kind="kelas" label="Penempatan" onPress={() => router.push('/distribusi')} />
+          <QuickAction kind="jadwal" label="Jadwal" onPress={() => router.push('/jadwal-lab' as any)} />
+          <QuickAction kind="tagihan" label="Keuangan" onPress={() => router.push('/keuangan')} />
         </View>
 
         {/* RINGKASAN (Gantiin Jadwal hari ini) */}
@@ -221,7 +225,6 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   quickItem: { width: '25%', alignItems: 'center', gap: 8 },
-  quickIconBg: { width: 46, height: 46, borderRadius: 14, backgroundColor: '#E8EDF5', alignItems: 'center', justifyContent: 'center' },
   quickLabel: { fontSize: 12, fontWeight: '600', color: authColors.ink, textAlign: 'center' },
   schedule: { paddingHorizontal: 24, paddingTop: 24 },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
