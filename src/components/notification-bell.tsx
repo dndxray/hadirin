@@ -11,10 +11,6 @@ import { useNotifications } from '@/context/notification-context';
 import { markNotificationRead, subscribeMyNotifications, type AppNotification } from '@/services/notification-service';
 import { notificationTarget } from '@/utils/notification-routing';
 
-/**
- * Ikon lonceng kecil untuk header Home. Diketuk -> membuka pengaturan notifikasi.
- * Titik merah muncul kalau notifikasi butuh tindakan (izin belum diberikan / ditolak / error).
- */
 export function NotificationBell({ style }: { style?: StyleProp<ViewStyle> }) {
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();

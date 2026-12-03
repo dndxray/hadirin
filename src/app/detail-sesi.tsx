@@ -22,6 +22,7 @@ import { useAttendance } from '@/context/attendance-context';
 import { useAuth } from '@/context/auth-context';
 import { db } from '@/lib/firebase';
 import {
+  deleteSession,
   ensureSessionQrToken,
   setSessionStatus,
   subscribePermissionRequests,
@@ -204,6 +205,8 @@ export default function DetailSesiScreen() {
 
   const [busy, setBusy] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleted, setDeleted] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
@@ -513,6 +516,16 @@ export default function DetailSesiScreen() {
   }
 
   if (!session) {
+    // Setelah dihapus, dokumen langsung hilang dari listener. Tampilkan loading
+    // sebentar sampai navigasi kembali selesai, bukan layar "Sesi tidak ditemukan".
+    if (deleted) {
+      return (
+        <View style={[styles.screen, styles.center]}>
+          <ActivityIndicator size="large" color="#1B2A4E" />
+          <Text style={styles.centerText}>Menghapus sesi...</Text>
+        </View>
+      );
+    }
     return (
       <View style={[styles.screen, { paddingTop: insets.top + 32, paddingHorizontal: 20 }]}>
         <StateView
@@ -617,6 +630,22 @@ export default function DetailSesiScreen() {
       const nextStatus = status === 'open' ? 'closed' : 'open';
       await setSessionStatus(session.id, nextStatus);
     } catch (failure: any) {
+      setError(failure?.message || firebaseErrorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function executeDelete() {
+    setShowDeleteConfirm(false);
+    setBusy(true);
+    setError(null);
+    setDeleted(true);
+    try {
+      await deleteSession(session.id);
+      goBack();
+    } catch (failure: any) {
+      setDeleted(false);
       setError(failure?.message || firebaseErrorMessage(failure));
     } finally {
       setBusy(false);
@@ -763,6 +792,20 @@ export default function DetailSesiScreen() {
                     >
                       <Ionicons name="pencil" size={18} color="#1B2A4E" />
                       <Text style={styles.actionBtnTextOutline}>Edit Sesi</Text>
+                    </Pressable>
+                  ) : null}
+
+                  {status === 'upcoming' ? (
+                    <Pressable
+                      onPress={() => setShowDeleteConfirm(true)}
+                      disabled={busy}
+                      style={({ pressed }) => [
+                        styles.actionBtnDanger,
+                        (pressed || busy) && { opacity: 0.7 },
+                      ]}
+                    >
+                      <Ionicons name="trash" size={18} color="#B91C1C" />
+                      <Text style={styles.actionBtnTextDanger}>Hapus</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -999,6 +1042,19 @@ export default function DetailSesiScreen() {
         cancelLabel="Nanti Saja"
         onConfirm={() => void executeToggle()}
         onCancel={() => setShowConfirm(false)}
+      />
+
+      {/* Konfirmasi hapus sesi (hanya sesi yang belum dibuka) */}
+      <ConfirmSheet
+        visible={showDeleteConfirm}
+        tone="danger"
+        icon="trash"
+        title="Hapus Sesi?"
+        message="Sesi yang dihapus tidak dapat dikembalikan. Apakah Anda yakin?"
+        confirmLabel="Ya, Hapus Sesi"
+        cancelLabel="Batal"
+        onConfirm={() => void executeDelete()}
+        onCancel={() => setShowDeleteConfirm(false)}
       />
 
       <SessionFormModal

@@ -15,12 +15,6 @@ const VALID_TYPES = new Set([
   'payment_failed',
 ]);
 
-// Kode error FCM yang berarti token tidak bisa dipakai lagi dan tidak akan berhasil
-// walau dicoba ulang: aplikasi dihapus / token diganti, atau token dibuat oleh
-// project/sender ID lain (mismatched-credential, misalnya development build lama
-// dengan google-services.json lama).
-// Token seperti ini dibuang dari users/{uid}.fcmTokens dan tidak dicoba ulang.
-// Setelah login ulang di app yang di-build dengan config yang benar, token baru tersimpan lagi.
 const DEAD_TOKEN_CODES = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',

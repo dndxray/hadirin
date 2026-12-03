@@ -1,12 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, View } from 'react-native';
 
-/**
- * Ilustrasi kecil di pojok kanan header Home:
- * HP dengan centang hijau, QR, dan jam.
- * Dibuat dari View + Ionicons supaya tidak perlu aset gambar tambahan.
- * Kalau nanti punya file PNG/SVG dari Figma, cukup ganti isi komponen ini.
- */
 export function HomeIllustration() {
   return (
     <View style={styles.wrap}>

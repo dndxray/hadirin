@@ -1,5 +1,4 @@
 import { View } from 'react-native';
-
 import { AslabPageHeader } from '../../../features/aslab/components/AslabPageHeader';
 import { LabManager } from '../../../features/lab-management/LabListScreen';
 

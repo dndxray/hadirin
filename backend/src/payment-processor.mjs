@@ -14,10 +14,7 @@ const defaultClock = {
   serverTimestamp: () => new Date(),
 };
 
-/**
- * SRS-64, SRS-69, SRS-73:
- * Membuat transaksi Midtrans Snap Sandbox baru atau melanjutkan attempt pending yang aktif.
- */
+
 export async function createOrResumeCheckout({
   db,
   uid,
@@ -189,9 +186,6 @@ export async function createOrResumeCheckout({
   }
 }
 
-/**
- * Helper internal: menerapkan pembaruan status terverifikasi Midtrans ke paymentAttempts, fineBills, dan notificationEvents.
- */
 async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
   const mappedStatus = mapMidtransStatus(payload?.transaction_status, payload?.fraud_status);
 
@@ -318,10 +312,7 @@ async function applyMidtransStatusUpdate({ db, orderId, payload, clock }) {
   });
 }
 
-/**
- * SRS-66, SRS-67, SRS-68, SRS-69:
- * Memverifikasi dan memproses webhook notifikasi dari Midtrans secara atomik dan idempoten.
- */
+
 export async function handleMidtransWebhook({ db, payload, serverKey, clock = defaultClock }) {
   const orderId = payload?.order_id;
   const statusCode = payload?.status_code;
@@ -345,11 +336,6 @@ export async function handleMidtransWebhook({ db, payload, serverKey, clock = de
   return applyMidtransStatusUpdate({ db, orderId, payload, clock });
 }
 
-/**
- * SRS-65 & SRS-67:
- * Mengambil status tagihan milik uid dan menyinkronkan status attempt aktif langsung dari Midtrans API
- * jika tagihan masih unpaid (berguna saat webhook terlambat atau saat uji lokal tanpa tunnel).
- */
 export async function syncBillPaymentStatus({
   db,
   uid,
