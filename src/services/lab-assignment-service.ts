@@ -1,22 +1,27 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 
 import { auth, db } from '@/lib/firebase';
-import { findPractitionerByNim } from '@/services/enrollment-service';
+import {
+  backendRequiredError,
+  callBackendJson,
+  isBackendUnavailableError,
+} from '@/services/backend-client';
+import { lookupPlacementProfiles } from '@/services/profile-directory';
 import type {
   MovePlacementInput,
   PlacementDraftInput,
   PlacementRole,
 } from '@/types/lab-assignment';
-import { hasRole } from '@/utils/roles';
 
 export type MatchedAccount = {
   uid: string;
@@ -47,127 +52,129 @@ export async function fetchCourseClasses(courseId: string): Promise<CourseClassI
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function findAsprakByEmail(rawEmail: string): Promise<MatchedAccount> {
-  const email = rawEmail.trim().toLowerCase();
-  if (!email || !email.includes('@')) {
-    throw new Error('Format email asprak tidak valid.');
-  }
-  if (!auth.currentUser) throw new Error('Silakan login terlebih dahulu.');
-
-  const snap = await getDocs(query(collection(db, 'users'), where('email', '==', email)));
-  const matches = snap.docs.filter((d) => hasRole(d.data(), 'asprak'));
-
-  if (!matches.length) {
-    throw new Error(`Akun asprak dengan email "${email}" tidak ditemukan.`);
-  }
-  if (matches.length > 1) {
-    throw new Error(`Email "${email}" terdaftar pada lebih dari satu akun.`);
-  }
-
-  const account = matches[0];
-  return {
-    uid: account.id,
-    name: String(account.data().name || 'Asprak'),
-    email: String(account.data().email || email),
-    ...(typeof account.data().nim === 'string' ? { nim: account.data().nim } : {}),
-  };
-}
-
 export async function resolvePlacementAccount(
+  courseId: string,
   role: PlacementRole,
   identifier: string,
 ): Promise<MatchedAccount> {
-  if (role === 'praktikan') {
-    const practitioner = await findPractitionerByNim(identifier);
-    return {
-      uid: practitioner.uid,
-      name: practitioner.name,
-      email: practitioner.email,
-      nim: practitioner.nim,
-    };
-  }
-  return findAsprakByEmail(identifier);
+  const matches = await lookupPlacementProfiles(courseId, role, [identifier]);
+  if (!matches.length) throw new Error(role === 'asprak' ? 'Akun Asprak yang disetujui tidak ditemukan.' : 'Akun praktikan dengan NIM tersebut tidak ditemukan.');
+  if (matches.length > 1) throw new Error('Identitas cocok dengan beberapa akun. Hubungi pengelola.');
+  const account = matches[0];
+  return { ...account, email: account.email ?? '' };
 }
 
-export async function saveLabAssignments(items: PlacementDraftInput[]): Promise<number> {
-  if (!auth.currentUser) throw new Error('Sesi login berakhir. Masuk kembali.');
-  if (items.length === 0) return 0;
+export type PlacementSaveResult = {
+  saved: number;
+  skipped: number;
+  errors: { index: number; message: string }[];
+};
 
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-
-    for (const item of chunk) {
-      if (!item.courseId || !item.labId || !item.uid) {
-        throw new Error('Data penempatan tidak lengkap (mata kuliah, lab, dan akun wajib diisi).');
+async function saveLabAssignmentsDirect(items: PlacementDraftInput[]): Promise<PlacementSaveResult> {
+  const result: PlacementSaveResult = { saved: 0, skipped: 0, errors: [] };
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const id = buildAssignmentId(item.courseId, item.role, item.uid);
+    const ref = doc(db, 'labAssignments', id);
+    try {
+      const existing = await getDoc(ref);
+      if (existing.exists()) {
+        const prev = existing.data();
+        const sameLab = prev.labId === item.labId;
+        const sameClass = item.role === 'asprak' || (prev.classId ?? '') === (item.classId ?? '');
+        if (sameLab && sameClass) {
+          result.skipped += 1;
+        } else {
+          result.errors.push({
+            index,
+            message: 'Akun sudah punya penempatan lain. Gunakan menu pindah agar perubahan tercatat.',
+          });
+        }
+        continue;
       }
-      if (item.role === 'praktikan' && !item.classId?.trim()) {
-        throw new Error('Kelas wajib dipilih untuk penempatan praktikan.');
-      }
-
-      const assignmentId = buildAssignmentId(item.courseId, item.role, item.uid);
-      const ref = doc(db, 'labAssignments', assignmentId);
-
-      batch.set(ref, {
+      await setDoc(ref, {
         uid: item.uid,
         role: item.role,
         courseId: item.courseId,
-        ...(item.role === 'praktikan' && item.classId ? { classId: item.classId.trim() } : {}),
         labId: item.labId,
+        ...(item.role === 'praktikan' && item.classId ? { classId: item.classId } : {}),
         effectiveAt: serverTimestamp(),
       });
+      result.saved += 1;
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'permission-denied') {
+        throw backendRequiredError('menyimpan penempatan');
+      }
+      result.errors.push({
+        index,
+        message: error instanceof Error ? error.message : 'Gagal menyimpan penempatan.',
+      });
     }
-
-    await batch.commit();
   }
+  return result;
+}
 
-  return items.length;
+export async function saveLabAssignments(items: PlacementDraftInput[]): Promise<PlacementSaveResult> {
+  const result: PlacementSaveResult = { saved: 0, skipped: 0, errors: [] };
+  for (let offset = 0; offset < items.length; offset += 100) {
+    try {
+      const batch = await callBackendJson<PlacementSaveResult>('/api/placements/save', {
+        method: 'POST', body: { items: items.slice(offset, offset + 100) }, timeoutMs: 45_000,
+      });
+      result.saved += batch.saved;
+      result.skipped += batch.skipped;
+      result.errors.push(...batch.errors.map(({ index, message }) => ({ index: offset + index, message })));
+    } catch (error) {
+      if (offset === 0 && isBackendUnavailableError(error)) {
+        return saveLabAssignmentsDirect(items);
+      }
+      if (offset === 0) throw error;
+      const message = error instanceof Error ? error.message : 'Koneksi terputus saat menyimpan penempatan.';
+      result.errors.push(...items.slice(offset).map((_, index) => ({ index: offset + index, message })));
+      break;
+    }
+  }
+  return result;
 }
 
 export async function moveLabAssignment(input: MovePlacementInput): Promise<void> {
-  const actorUid = auth.currentUser?.uid;
-  if (!actorUid) throw new Error('Sesi login berakhir. Masuk kembali.');
-
-  await runTransaction(db, async (tx) => {
+  try {
+    await callBackendJson('/api/placements/move', { method: 'POST', body: input });
+  } catch (error) {
+    if (!isBackendUnavailableError(error)) throw error;
+    const actorUid = auth.currentUser?.uid;
+    if (!actorUid) throw new Error('Autentikasi diperlukan untuk memindahkan penempatan.');
     const assignmentRef = doc(db, 'labAssignments', input.assignmentId);
-    const snap = await tx.get(assignmentRef);
-
-    if (!snap.exists()) {
-      throw new Error('Data penempatan tidak ditemukan atau sudah dihapus.');
-    }
-
-    const current = snap.data();
-    const fromLabId = String(current.labId ?? '');
-    const fromClassId = typeof current.classId === 'string' ? current.classId : undefined;
-    const nextClassId =
-      current.role === 'praktikan'
-        ? (input.toClassId?.trim() || fromClassId)
-        : undefined;
-
-    if (fromLabId === input.toLabId && fromClassId === nextClassId) {
-      throw new Error('Lab dan kelas tujuan sama dengan penempatan saat ini.');
-    }
-
-    tx.update(assignmentRef, {
-      labId: input.toLabId,
-      ...(nextClassId ? { classId: nextClassId } : {}),
-      effectiveAt: serverTimestamp(),
-    });
-
     const moveRef = doc(collection(db, 'assignmentMoves'));
-    tx.set(moveRef, {
-      assignmentId: input.assignmentId,
-      uid: String(current.uid ?? ''),
-      role: String(current.role ?? ''),
-      courseId: String(current.courseId ?? ''),
-      fromLabId,
-      toLabId: input.toLabId,
-      ...(fromClassId ? { fromClassId } : {}),
-      ...(nextClassId ? { toClassId: nextClassId } : {}),
-      movedBy: actorUid,
-      movedAt: serverTimestamp(),
-      ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
-    });
-  });
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(assignmentRef);
+        if (!snap.exists()) throw new Error('Data penempatan tidak ditemukan.');
+        const current = snap.data();
+        const nextClassId = current.role === 'praktikan' ? (input.toClassId ?? current.classId) : undefined;
+        tx.update(assignmentRef, {
+          labId: input.toLabId,
+          ...(nextClassId ? { classId: nextClassId } : {}),
+          effectiveAt: serverTimestamp(),
+        });
+        tx.set(moveRef, {
+          uid: current.uid,
+          role: current.role,
+          courseId: current.courseId,
+          fromLabId: current.labId,
+          toLabId: input.toLabId,
+          ...(current.classId ? { fromClassId: current.classId } : {}),
+          ...(nextClassId ? { toClassId: nextClassId } : {}),
+          ...(input.reason ? { reason: input.reason } : {}),
+          movedBy: actorUid,
+          movedAt: serverTimestamp(),
+        });
+      });
+    } catch (fbError) {
+      if ((fbError as { code?: string })?.code === 'permission-denied') {
+        throw backendRequiredError('memindahkan penempatan');
+      }
+      throw fbError;
+    }
+  }
 }

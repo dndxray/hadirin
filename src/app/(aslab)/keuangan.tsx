@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,17 +10,20 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { collection, onSnapshot } from 'firebase/firestore';
 
 import { authColors } from '@/components/auth-ui';
 import { StateView } from '@/components/state-view';
 import { useAuth } from '@/context/auth-context';
 import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
 import { db } from '@/lib/firebase';
+import { readProfiles } from '@/services/profile-directory';
+import { getWibPeriodRange, type CalendarPeriod } from '@/utils/schedule';
+import { useLabs } from '../../../features/lab-management/use-labs';
 
 type FineBill = {
   id: string;
   practitionerId: string;
+  courseId?: string;
   amountIdr: number;
   status: 'unpaid' | 'paid';
   latestPaymentStatus?: 'pending' | 'success' | 'failed' | null;
@@ -34,7 +37,7 @@ type FineBill = {
   labId?: string;
 };
 
-type UserMeta = { name: string; nim?: string; email: string };
+type UserMeta = { name: string; nim: string };
 
 function formatRupiah(n: number) {
   return new Intl.NumberFormat('id-ID', {
@@ -63,26 +66,40 @@ function badgeFor(bill: FineBill) {
 export default function KeuanganAslabScreen() {
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();
-  const { rows, loading, error } = useAslabCourseData(profile?.uid, 'fineBills');
+  const { rows, courseIds, loading, error } = useAslabCourseData(profile?.uid, 'fineBills');
+  const { labs } = useLabs();
+  const [courseNames, setCourseNames] = useState<Map<string, string>>(new Map());
   const [users, setUsers] = useState<Map<string, UserMeta>>(new Map());
   const [activeTab, setActiveTab] = useState<'unpaid' | 'paid'>('unpaid');
+  const [period, setPeriod] = useState<CalendarPeriod>('month');
+  const [offset, setOffset] = useState(0);
+  const [labId, setLabId] = useState('');
 
-  // Ambil semua user untuk enrich nama & NIM
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'users'), (snap) => {
-      const map = new Map<string, UserMeta>();
-      snap.forEach((d) => {
-        const data = d.data();
-        map.set(d.id, {
-          name: String(data.name ?? 'Praktikan'),
-          nim: typeof data.nim === 'string' ? data.nim : undefined,
-          email: String(data.email ?? '-'),
+    const unsub = onSnapshot(
+      collection(db, 'courses'),
+      (snap) => {
+        const next = new Map<string, string>();
+        snap.docs.forEach((d) => {
+          const name = typeof d.data()?.name === 'string' ? d.data().name.trim() : '';
+          if (name) next.set(d.id, name);
         });
-      });
-      setUsers(map);
-    });
-    return () => unsub();
+        setCourseNames(next);
+      },
+      () => {},
+    );
+    return unsub;
   }, []);
+
+  const billKey = (rows as FineBill[]).map(({ id }) => id).sort().join(',');
+  useEffect(() => {
+    let active = true;
+    const ids = billKey.split(',').filter(Boolean);
+    void readProfiles({ billIds: ids }).then((profiles) => {
+      if (active) setUsers(new Map(profiles.map((profile) => [profile.uid, profile])));
+    }, () => { if (active) setUsers(new Map()); });
+    return () => { active = false; };
+  }, [billKey]);
 
   const enriched = useMemo(() => {
     return (rows as FineBill[])
@@ -95,8 +112,13 @@ export default function KeuanganAslabScreen() {
       }));
   }, [rows, users]);
 
-  const unpaid = enriched.filter((b) => b.status === 'unpaid');
-  const paid = enriched.filter((b) => b.status === 'paid');
+  const range = getWibPeriodRange(period, offset);
+  const within = (ms: number | undefined) => typeof ms === 'number' && ms >= range.start && ms < range.end;
+  const scopedLabs = labs.filter((lab) => courseIds.includes(lab.courseId));
+  const scoped = enriched.filter((bill) => !labId || bill.labId === labId);
+  const unpaid = scoped.filter((b) => b.status === 'unpaid' && within(b.createdAt?.toMillis?.()));
+  const paid = scoped.filter((b) => b.status === 'paid' && within(b.paidAt?.toMillis?.()))
+    .sort((a, b) => b.paidAt.toMillis() - a.paidAt.toMillis());
   const totalUnpaid = unpaid.reduce((acc, b) => acc + b.amountIdr, 0);
   const totalIncome = paid.reduce((acc, b) => acc + b.amountIdr, 0);
   const currentList = activeTab === 'unpaid' ? unpaid : paid;
@@ -110,7 +132,7 @@ export default function KeuanganAslabScreen() {
         <View style={[styles.header, { paddingTop: insets.top + 20 }]}>
           <View style={styles.inner}>
             <View style={styles.headerRow}>
-              <Pressable onPress={() => router.back()} style={styles.backBtn}>
+              <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/dashboard' as any))} style={styles.backBtn}>
                 <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
               </Pressable>
               <Text accessibilityRole="header" style={styles.title}>Keuangan Lab</Text>
@@ -121,6 +143,34 @@ export default function KeuanganAslabScreen() {
 
         <View style={styles.body}>
           <View style={styles.inner}>
+            <View style={styles.segmentWrap}>
+              {(['day', 'week', 'month'] as const).map((key, index) => (
+                <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: key === period }}
+                  style={[styles.segmentBtn, key === period && styles.segmentBtnActive]}
+                  onPress={() => { setPeriod(key); setOffset(0); }}>
+                  <Text style={styles.segmentText}>{['Hari', 'Minggu', 'Bulan'][index]}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <View style={styles.rangeRow}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Periode sebelumnya" onPress={() => setOffset((value) => value - 1)}>
+                <Ionicons name="chevron-back" size={20} color={authColors.navy} />
+              </Pressable>
+              <Text style={styles.segmentText}>{range.label} · WIB</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Periode berikutnya" onPress={() => setOffset((value) => value + 1)}>
+                <Ionicons name="chevron-forward" size={20} color={authColors.navy} />
+              </Pressable>
+            </View>
+            <View style={styles.labFilters}>
+              {[{ id: '', name: 'Semua lab', courseId: '' }, ...scopedLabs].map((lab) => (
+                <Pressable key={lab.id} accessibilityRole="button" accessibilityState={{ selected: labId === lab.id }}
+                  style={[styles.labFilter, lab.id === labId && styles.segmentBtnActive]} onPress={() => setLabId(lab.id)}>
+                  <Text style={styles.segmentText}>
+                    {lab.id ? `${lab.name} · ${courseNames.get(lab.courseId) || lab.courseId}` : lab.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             {/* Ringkasan */}
             <View style={styles.summaryCard}>
               <View style={styles.summaryRow}>
@@ -133,7 +183,7 @@ export default function KeuanganAslabScreen() {
                 </View>
                 <View style={styles.summaryDivider} />
                 <View style={styles.summaryCol}>
-                  <Text style={styles.summaryLabel}>Total Pemasukan</Text>
+                  <Text style={styles.summaryLabel}>Pemasukan Periode</Text>
                   <Text style={[styles.summaryValue, { color: '#86EFAC' }]}>{formatRupiah(totalIncome)}</Text>
                   <View style={[styles.summaryPill, { backgroundColor: 'rgba(134,239,172,0.2)' }]}>
                     <Text style={[styles.summaryPillText, { color: '#86EFAC' }]}>{paid.length} lunas</Text>
@@ -178,8 +228,8 @@ export default function KeuanganAslabScreen() {
                   title={activeTab === 'unpaid' ? 'Tidak ada tagihan' : 'Belum ada riwayat'}
                   message={
                     activeTab === 'unpaid'
-                      ? 'Tidak ada praktikan yang memiliki denda keterlambatan saat ini.'
-                      : 'Belum ada pembayaran denda yang lunas.'
+                      ? 'Tidak ada tagihan belum lunas yang dibuat pada periode dan lab ini.'
+                      : 'Belum ada pembayaran yang terverifikasi lunas pada periode dan lab ini.'
                   }
                 />
               </View>
@@ -190,7 +240,7 @@ export default function KeuanganAslabScreen() {
                   return (
                     <Pressable
                       key={bill.id}
-                      onPress={() => router.push(`/keuangan/${encodeURIComponent(bill.id)}` as any)}
+                      onPress={() => router.push(`/keuangan-detail/${encodeURIComponent(bill.id)}` as any)}
                       style={({ pressed }) => [styles.card, pressed && { opacity: 0.85 }]}
                     >
                       <View style={styles.cardTop}>
@@ -246,6 +296,9 @@ const styles = StyleSheet.create({
   title: { flex: 1, color: authColors.white, fontSize: 21, fontWeight: '800', textAlign: 'center' },
   backPlaceholder: { width: 40, height: 40 },
   body: { paddingHorizontal: 20, marginTop: 20 },
+  rangeRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12 },
+  labFilters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
+  labFilter: { backgroundColor: '#E2E8F0', borderRadius: 12, paddingVertical: 7, paddingHorizontal: 10 },
   summaryCard: {
     backgroundColor: authColors.navy,
     borderRadius: 20,

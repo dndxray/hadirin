@@ -53,6 +53,24 @@ export function sessionMs(s: any): number | null {
   return null;
 }
 
+export type CalendarPeriod = 'day' | 'week' | 'month';
+
+export function getWibPeriodRange(period: CalendarPeriod, offset: number, now = Date.now()) {
+  const wibOffset = 7 * 3_600_000;
+  const local = new Date(now + wibOffset);
+  const year = local.getUTCFullYear();
+  const month = local.getUTCMonth();
+  const day = local.getUTCDate();
+  const midnight = (date: number, monthOffset = 0) => Date.UTC(year, month + monthOffset, date) - wibOffset;
+  const monday = day - ((local.getUTCDay() + 6) % 7) + offset * 7;
+  const start = period === 'month' ? midnight(1, offset) : midnight(period === 'week' ? monday : day + offset);
+  const end = period === 'month' ? midnight(1, offset + 1) : midnight(period === 'week' ? monday + 7 : day + offset + 1);
+  const options: Intl.DateTimeFormatOptions = { timeZone: 'Asia/Jakarta', month: 'long', year: 'numeric' };
+  const format = new Intl.DateTimeFormat('id-ID', period === 'month' ? options : { ...options, day: 'numeric' });
+  const label = period === 'week' ? `${format.format(start)} – ${format.format(end - 1)}` : format.format(start);
+  return { start, end, label };
+}
+
 /** Awal hari (00:00) dari sebuah waktu. */
 export function dayStartMs(ms: number): number {
   const d = new Date(ms);

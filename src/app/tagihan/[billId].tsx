@@ -30,6 +30,8 @@ export default function DetailTagihanScreen() {
   const [attempts, setAttempts] = useState<PaymentAttempt[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [attemptsLoading, setAttemptsLoading] = useState(true);
+  const [attemptsError, setAttemptsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [checkingReturn, setCheckingReturn] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
@@ -41,6 +43,8 @@ export default function DetailTagihanScreen() {
     const timer = setTimeout(() => {
       setLoading(true);
       setError(null);
+      setAttemptsLoading(true);
+      setAttemptsError(null);
     }, 0);
 
     const unsubBill = subscribeFineBill(
@@ -58,8 +62,15 @@ export default function DetailTagihanScreen() {
     const unsubAttempts = subscribeBillAttempts(
       billId,
       uid,
-      (list) => setAttempts(list),
-      () => {}
+      (list) => {
+        setAttempts(list);
+        setAttemptsLoading(false);
+      },
+      (message) => {
+        setAttempts([]);
+        setAttemptsError(message);
+        setAttemptsLoading(false);
+      }
     );
 
     return () => {
@@ -320,7 +331,11 @@ export default function DetailTagihanScreen() {
                 {/* Riwayat Percobaan pada Tagihan Ini */}
                 <View style={styles.historySection}>
                   <Text style={styles.sectionTitle}>Riwayat Percobaan Pembayaran</Text>
-                  {attempts.length === 0 ? (
+                  {attemptsLoading ? (
+                    <StateView kind="loading" title="Memuat riwayat pembayaran" />
+                  ) : attemptsError ? (
+                    <StateView kind="error" title="Riwayat belum dapat dimuat" message={attemptsError} actionLabel="Coba lagi" onAction={() => setRevision((value) => value + 1)} />
+                  ) : attempts.length === 0 ? (
                     <Text style={styles.emptyAttempts}>Belum ada percobaan pembayaran untuk tagihan ini.</Text>
                   ) : (
                     attempts.map((a) => (

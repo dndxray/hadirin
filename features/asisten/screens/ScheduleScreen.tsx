@@ -12,7 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/context/auth-context';
-import type { SessionInput } from '../../../src/services/assistant-service';
+import { createSessions } from '../../../src/services/assistant-service';
 import { useAsisten } from '../AsistenContext';
 import { EmptyState } from '../components/EmptyState';
 import { SessionCard } from '../components/SessionCard';
@@ -24,13 +24,9 @@ export function ScheduleScreen() {
   const insets = useSafeAreaInsets();
   const { profile, loading: authLoading } = useAuth();
   const isAsisten = profile?.role === 'asisten';
-  const { assistant, sessions, createSession, loading, error } = useAsisten();
+  const { assistant, sessions, loading, error } = useAsisten();
 
   const [showAddModal, setShowAddModal] = useState(false);
-
-  const handleCreateSession = async (input: SessionInput) => {
-    await createSession(input);
-  };
 
   if (loading || authLoading) {
     return (
@@ -128,7 +124,7 @@ export function ScheduleScreen() {
           visible={showAddModal}
           mode="create"
           onClose={() => setShowAddModal(false)}
-          onSubmit={handleCreateSession}
+          onSubmit={async (items, requestId) => { await createSessions(items, requestId); }}
         />
       )}
     </View>

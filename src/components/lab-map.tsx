@@ -43,7 +43,6 @@ function Notice({ icon, title, text, tone = 'danger', actionLabel, onAction, dis
 
 export function LabMap() {
   const webViewRef = useRef<any>(null);
-  const [granted, setGranted] = useState(false);
   const [issue, setIssue] = useState<'denied' | 'servicesOff' | 'unavailable' | null>(null);
   const [checking, setChecking] = useState(false);
   const [userCoord, setUserCoord] = useState<Coord | null>(null);
@@ -54,14 +53,13 @@ export function LabMap() {
   const selectedLab = labs.find((lab) => lab.id === selectedId) ?? null;
   
   // FIX: Panggil hook pakai 'name' biar sinkron sama tabel 'classes'
-  const { sessions, loading: loadingSessions, error: sessionsError } = useLabSessions(selectedLab?.name);
+  const { sessions, loading: loadingSessions, error: sessionsError, retry: retrySessions } = useLabSessions(selectedLab);
 
   const locate = useCallback(async () => {
     setChecking(true);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') { setGranted(false); setIssue('denied'); return; }
-      setGranted(true);
+      if (status !== 'granted') { setIssue('denied'); return; }
       const servicesOn = await Location.hasServicesEnabledAsync();
       if (!servicesOn) { setIssue('servicesOff'); return; }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
@@ -95,9 +93,6 @@ export function LabMap() {
     const timer = setTimeout(updateMapData, 500);
     return () => clearTimeout(timer);
   }, [updateMapData]);
-
-  const initialLabs = JSON.stringify(labs);
-  const initialUser = userCoord ? JSON.stringify(userCoord) : 'null';
 
   const mapHtml = `
     <!DOCTYPE html>
@@ -144,7 +139,7 @@ export function LabMap() {
         
         map.on('click', function() { if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mapClick' })); } });
         
-        window.updateMapData(${initialLabs}, ${initialUser});
+        window.updateMapData([], null);
       </script>
     </body>
     </html>
@@ -164,7 +159,7 @@ export function LabMap() {
           try {
             const data = JSON.parse(event.nativeEvent.data);
             if (data.type === 'markerClick') { setSelectedId(data.id); } else if (data.type === 'mapClick') { setSelectedId(null); }
-          } catch (e) {}
+          } catch { /* Pesan dari peta harus berupa JSON. */ }
         }}
         onLoadEnd={updateMapData}
         originWhitelist={['*']}
@@ -184,6 +179,7 @@ export function LabMap() {
           sessions={sessions}
           loading={loadingSessions}
           error={sessionsError}
+          onRetry={retrySessions}
           onClose={() => setSelectedId(null)} 
         />
       ) : null}

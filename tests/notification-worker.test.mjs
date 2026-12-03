@@ -39,17 +39,18 @@ function fakeFirestore(seed) {
         });
         return () => listeners.delete(name);
       },
-      where: (field, operator, value) => ({
-        get: async () => ({
+      where: (field, operator, value) => {
+        const get = async (limit = Infinity) => ({
           docs: [...dataFor(name).entries()]
             .filter(([, document]) => {
               if (operator === '==') return document[field] === value;
               if (operator === '>=') return new Date(document[field]).getTime() >= value.getTime();
               return false;
             })
-            .map(([id, document]) => ({ id, data: () => structuredClone(document) })),
-        }),
-      }),
+            .slice(0, limit).map(([id, document]) => ({ id, data: () => structuredClone(document) })),
+        });
+        return { get, limit: (size) => ({ get: () => get(size) }) };
+      },
     }),
     runTransaction: async (callback) => callback({
       get: (ref) => ref.get(),
@@ -106,6 +107,24 @@ test('event membentuk inbox idempoten meskipun penerima belum punya token push',
 
   await processNotificationEvent(db, 'event_a', { now: () => 1_700_000_000_000 });
   assert.equal(db.documents('notifications').get('event_a').read, true);
+});
+
+test('perubahan jadwal dalam antrean tetap diterbitkan bila sesi sudah ditutup saat worker pulih', async () => {
+  const at = 1_790_000_000_000;
+  const db = fakeFirestore({
+    notificationActivity: {
+      schedule_a: { published: false, createdAt: new Date(at), session: {
+        id: 's1', status: 'upcoming', courseName: 'PPK', participantIds: ['user_a'], scheduledStartAt: at + 3600000,
+      } },
+    },
+    sessions: { s1: { status: 'closed', scheduleActivityId: 'schedule_a' } },
+  });
+  await recoverNotificationEvents(db, { now: () => at + 600000 });
+  await recoverNotificationEvents(db, { now: () => at + 900000 });
+  const event = db.documents('notificationEvents').get('session_updated_s1_user_a_schedule_a');
+  assert.equal(event.type, 'session_updated');
+  assert.equal(db.documents('notificationEvents').size, 1);
+  assert.equal(db.documents('notificationActivity').get('schedule_a').published, true);
 });
 
 test('push diterima satu kali dan payload menyertakan deep-link payment yang tervalidasi', async () => {

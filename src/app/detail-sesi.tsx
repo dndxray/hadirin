@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { collection, doc, documentId, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -28,6 +28,7 @@ import {
   subscribeSessionAttendances,
   updateSession,
 } from '@/services/assistant-service';
+import { readProfiles } from '@/services/profile-directory';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 import { initials } from '@/utils/home-format';
 import { normalizeNim } from '@/utils/nim';
@@ -364,32 +365,14 @@ export default function DetailSesiScreen() {
     if (!isAsisten || !rosterSessionId || participantIds.length === 0) return;
     let active = true;
 
-    void (async () => {
-      const users: {
-        uid: string;
-        name: string;
-        nim: string;
-        avatarId?: string;
-        avatarColor?: string;
-      }[] = [];
-      for (let i = 0; i < participantIds.length; i += 30) {
-        const usersSnap = await getDocs(query(
-          collection(db, 'users'),
-          where(documentId(), 'in', participantIds.slice(i, i + 30)),
-        ));
-        users.push(...usersSnap.docs.map((user) => ({
-          uid: user.id,
-          name: String(user.data().name ?? 'Praktikan'),
-          nim: String(user.data().nim ?? '-'),
-          ...(typeof user.data().avatarId === 'string' ? { avatarId: user.data().avatarId } : {}),
-          ...(typeof user.data().avatarColor === 'string' ? { avatarColor: user.data().avatarColor } : {}),
-        })));
-      }
+    if (Array.isArray(session?.participantSnapshots) && session.participantSnapshots.length >= participantIds.length) return;
+
+    void readProfiles({ sessionId: rosterSessionId, uids: participantIds }).then((users) => {
       if (active) setResolvedRoster({
         sessionId: rosterSessionId,
         people: users.sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })),
       });
-    })().catch((failure) => {
+    }).catch((failure) => {
       if (active) setError(`Gagal memuat snapshot peserta: ${firebaseErrorMessage(failure)}`);
     });
 
@@ -788,7 +771,7 @@ export default function DetailSesiScreen() {
                   <View style={styles.infoBox}>
                     <Ionicons name="information-circle-outline" size={18} color="#8A5309" />
                     <Text style={styles.infoText}>
-                      Belum terdaftar pada sesi kelas ini. Minta asisten menambahkan NIM akunmu ke sesi.
+                      Belum terdaftar pada sesi kelas ini. Hubungi asisten atau Aslab untuk penempatan kelas.
                     </Text>
                   </View>
                 ) : null}
@@ -1032,7 +1015,7 @@ export default function DetailSesiScreen() {
           labId: session.labId,
         }}
         onClose={() => setShowEditModal(false)}
-        onSubmit={async (data) => {
+        onSubmit={async ([data]) => {
           await updateSession(session.id, data);
           setShowEditModal(false);
         }}

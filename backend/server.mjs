@@ -7,8 +7,10 @@ import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 
-import { processAttendanceRecord } from './src/attendance-processor.mjs';
+import { processAttendanceRecord, startAttendanceWorker } from './src/attendance-processor.mjs';
+import { deleteEmptyLab, expireScheduledSessions, movePlacement, openScheduledSession, savePlacements, saveScheduledSessions } from './src/lab-operations.mjs';
 import { startNotificationWorker } from './src/notification-worker.mjs';
+import { lookupPlacementAccounts, readAslabBillAttempts, readRelatedProfiles } from './src/user-directory.mjs';
 import {
   createOrResumeCheckout,
   handleMidtransWebhook,
@@ -47,6 +49,9 @@ function initFirebaseAdmin() {
 
   if (fs.existsSync(serviceAccountPath)) {
     const serviceAccount = JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
+    if (projectId && serviceAccount.project_id !== projectId) {
+      throw new Error('Kredensial Firebase Admin tidak cocok dengan proyek backend.');
+    }
     initializeApp({
       credential: cert(serviceAccount),
       ...(projectId ? { projectId } : {}),
@@ -163,6 +168,58 @@ export function createBackendHandler({ db, adminAuth, midtransConfig, fineAmount
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/sessions/schedule') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        sendJson(res, 200, await saveScheduledSessions(db, uid, await readJsonBody(req)));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/sessions/open') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        const { sessionId } = await readJsonBody(req) ?? {};
+        sendJson(res, 200, await openScheduledSession(db, uid, sessionId));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/labs/delete') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        const { labId } = await readJsonBody(req) ?? {};
+        sendJson(res, 200, await deleteEmptyLab(db, uid, labId));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/placements/save') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        const { items } = await readJsonBody(req) ?? {};
+        sendJson(res, 200, await savePlacements(db, uid, items));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/placements/move') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        sendJson(res, 200, await movePlacement(db, uid, await readJsonBody(req)));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/placements/lookup') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        sendJson(res, 200, await lookupPlacementAccounts(db, uid, await readJsonBody(req)));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/profiles/related') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        sendJson(res, 200, await readRelatedProfiles(db, uid, await readJsonBody(req)));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/payments/aslab-attempts') {
+        const { uid } = await authenticateBearer(req, adminAuth);
+        const { billId } = await readJsonBody(req) ?? {};
+        sendJson(res, 200, await readAslabBillAttempts(db, uid, billId));
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/payments/checkout') {
         const decoded = await authenticateBearer(req, adminAuth);
         const body = await readJsonBody(req);
@@ -213,9 +270,8 @@ export function createBackendHandler({ db, adminAuth, midtransConfig, fineAmount
       sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
     } catch (error) {
       const statusCode = Number(error?.statusCode) || 500;
-      const safeMessage = statusCode >= 500
-        ? (error?.message || 'Terjadi gangguan pada server.')
-        : error.message;
+      if (statusCode >= 500) console.error('[Hadirin Backend]', pathname, error?.code ?? error?.name ?? 'error');
+      const safeMessage = statusCode >= 500 ? 'Terjadi gangguan pada server. Coba lagi.' : error.message;
       sendJson(res, statusCode, { error: safeMessage });
     }
   };
@@ -237,7 +293,24 @@ if (isDirectRun) {
     createBackendHandler({ db, adminAuth, midtransConfig, fineAmountIdr })
   );
   const stopNotifications = startNotificationWorker(db);
+  const stopAttendance = startAttendanceWorker(db, {
+    fineAmountIdr,
+    clock: { serverTimestamp: () => FieldValue.serverTimestamp(), fromMillis: (ms) => Timestamp.fromMillis(ms) },
+  });
+  let expiring = false;
+  async function expireSessions() {
+    if (expiring) return;
+    expiring = true;
+    try { await expireScheduledSessions(db); }
+    catch (error) { console.warn('[Hadirin] Sinkronisasi sesi berakhir akan diulang.', error.code ?? error.name); }
+    finally { expiring = false; }
+  }
+  const expiryTimer = setInterval(expireSessions, 30_000);
+  expiryTimer.unref();
+  void expireSessions();
   server.on('close', stopNotifications);
+  server.on('close', stopAttendance);
+  server.on('close', () => clearInterval(expiryTimer));
 
   server.listen(port, () => {
     console.log(`[Hadirin Backend] Berjalan di http://localhost:${port} (Midtrans: ${midtransConfig.isProduction ? 'production' : 'sandbox'})`);

@@ -2,9 +2,9 @@ import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { useCallback, useEffect, useState } from 'react';
 
 import { db } from '@/lib/firebase';
+import { readProfiles } from '@/services/profile-directory';
 import type { EnrichedLabAssignment, PlacementRole } from '@/types/lab-assignment';
 
-type UserMeta = { name: string; email: string; nim?: string };
 type AssignmentResult = {
   courseId: string;
   revision: number;
@@ -15,81 +15,40 @@ type AssignmentResult = {
 export function useLabAssignments(courseId: string) {
   const [result, setResult] = useState<AssignmentResult | null>(null);
   const [nonce, setNonce] = useState(0);
-
-  const retry = useCallback(() => setNonce((n) => n + 1), []);
+  const retry = useCallback(() => setNonce((value) => value + 1), []);
 
   useEffect(() => {
     if (!courseId) return;
-
-    let usersMap: Map<string, UserMeta> | null = null;
-    let rawDocs: { id: string; data: Record<string, unknown> }[] | null = null;
-
-    const reportError = (error: Error) => {
-      setResult({ courseId, revision: nonce, assignments: [], error: error.message });
-    };
-    const rebuild = () => {
-      const users = usersMap;
-      if (!users || !rawDocs) return;
-      const merged: EnrichedLabAssignment[] = rawDocs.map(({ id, data }) => {
-        const uid = String(data.uid ?? '');
-        const meta = users.get(uid);
-        return {
-          id,
-          uid,
-          role: (data.role === 'asprak' ? 'asprak' : 'praktikan') as PlacementRole,
-          courseId: String(data.courseId ?? courseId),
-          ...(typeof data.classId === 'string' ? { classId: data.classId } : {}),
-          labId: String(data.labId ?? ''),
-          effectiveAt: (data.effectiveAt as EnrichedLabAssignment['effectiveAt']) ?? null,
-          userName: meta?.name ?? uid,
-          userEmail: meta?.email ?? '-',
-          ...(meta?.nim ? { userNim: meta.nim } : {}),
-        };
-      });
-
-      merged.sort((a, b) => a.userName.localeCompare(b.userName));
-      setResult({ courseId, revision: nonce, assignments: merged, error: null });
-    };
-
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
-        const nextMap = new Map<string, UserMeta>();
-        snap.forEach((d) => {
-          const u = d.data();
-          nextMap.set(d.id, {
-            name: String(u.name ?? 'Pengguna'),
-            email: String(u.email ?? ''),
-            ...(typeof u.nim === 'string' ? { nim: u.nim } : {}),
-          });
-        });
-        usersMap = nextMap;
-        rebuild();
-      },
-      reportError,
-    );
-
-    const q = query(collection(db, 'labAssignments'), where('courseId', '==', courseId));
-    const unsubAssignments = onSnapshot(
-      q,
-      (snap) => {
-        rawDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() }));
-        rebuild();
-      },
-      reportError,
-    );
-
-    return () => {
-      unsubUsers();
-      unsubAssignments();
-    };
+    let revision = 0;
+    const fail = (error: unknown) => setResult({
+      courseId, revision: nonce, assignments: [],
+      error: error instanceof Error ? error.message : String(error),
+    });
+    const stop = onSnapshot(query(collection(db, 'labAssignments'), where('courseId', '==', courseId)), (snapshot) => {
+      const generation = ++revision;
+      const rows = snapshot.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
+      const uids = [...new Set(rows.map(({ data }) => String(data.uid ?? '')).filter(Boolean))];
+      void readProfiles({ courseId, uids }).then((profiles) => {
+        if (generation !== revision) return;
+        const directory = new Map(profiles.map((profile) => [profile.uid, profile]));
+        const assignments = rows.map(({ id, data }): EnrichedLabAssignment => {
+          const uid = String(data.uid ?? '');
+          const meta = directory.get(uid);
+          return {
+            id, uid, role: (data.role === 'asprak' ? 'asprak' : 'praktikan') as PlacementRole,
+            courseId, labId: String(data.labId ?? ''),
+            ...(typeof data.classId === 'string' ? { classId: data.classId } : {}),
+            effectiveAt: data.effectiveAt ?? null,
+            userName: meta?.name ?? uid, userEmail: meta?.email ?? '-',
+            ...(meta?.nim ? { userNim: meta.nim } : {}),
+          };
+        }).sort((a, b) => a.userName.localeCompare(b.userName));
+        setResult({ courseId, revision: nonce, assignments, error: null });
+      }, (error) => { if (generation === revision) fail(error); });
+    }, (error) => { revision += 1; fail(error); });
+    return () => { revision += 1; stop(); };
   }, [courseId, nonce]);
 
   const current = result?.courseId === courseId && result.revision === nonce ? result : null;
-  return {
-    assignments: current?.assignments ?? [],
-    loading: Boolean(courseId) && !current,
-    error: current?.error ?? null,
-    retry,
-  };
+  return { assignments: current?.assignments ?? [], loading: Boolean(courseId) && !current, error: current?.error ?? null, retry };
 }

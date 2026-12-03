@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "scheduledEndAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "labAssignments",
       "queryScope": "COLLECTION",
       "fields": [

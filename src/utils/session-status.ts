@@ -23,7 +23,7 @@ function parseTime(time: string) {
   if (!match) return null;
   const hour = parseInt(match[1], 10);
   const minute = parseInt(match[2], 10);
-  if (isNaN(hour) || isNaN(minute)) return null;
+  if (hour > 23 || minute > 59) return null;
   return { hour, minute };
 }
 
@@ -38,6 +38,7 @@ function parseDateLabel(dateLabel: string, time: string) {
   if (isNaN(day) || month === undefined || isNaN(year) || !clock) return null;
 
   const utcMs = Date.UTC(year, month, day, clock.hour, clock.minute);
+  if (new Date(utcMs).getUTCDate() !== day) return null;
   return new Date(utcMs - WIB_OFFSET_MS);
 }
 
@@ -66,8 +67,15 @@ function readTimes(data: any) {
   return { start, end };
 }
 
-export function getSessionSchedule(data: any): SessionSchedule | null {
+export function getSessionSchedule(data: any, preferStored = true): SessionSchedule | null {
   if (!data) return null;
+  if (preferStored) {
+    const startMs = data.scheduledStartAt?.toMillis?.() ?? data.scheduledStartAt;
+    const endMs = data.scheduledEndAt?.toMillis?.() ?? data.scheduledEndAt;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      return { start: new Date(startMs), end: new Date(endMs) };
+    }
+  }
   const { start, end } = readTimes(data);
   if (!start || !end) return null;
 
@@ -81,7 +89,7 @@ export function getSessionSchedule(data: any): SessionSchedule | null {
     endDate = parseTimestampDate(stamp, end);
   }
 
-  if (!startDate || !endDate) return null;
+  if (!startDate || !endDate || endDate <= startDate) return null;
   return { start: startDate, end: endDate };
 }
 

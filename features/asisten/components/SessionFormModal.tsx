@@ -21,6 +21,7 @@ import {
   subscribeAsprakClasses,
 } from '../../../src/lib/classes';
 import {
+  generateQrToken,
   resolveParticipantUids,
   type ClassParticipant,
   type SessionInput,
@@ -33,7 +34,7 @@ interface SessionFormModalProps {
   mode: 'create' | 'edit';
   initialData?: Partial<SessionInput>;
   onClose: () => void;
-  onSubmit: (data: SessionInput) => Promise<void>;
+  onSubmit: (data: SessionInput[], requestId: string) => Promise<void>;
 }
 
 const MONTH_NAMES = [
@@ -128,9 +129,8 @@ export function SessionFormModal({
 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const mappingRequest = useRef(0);
-  const savedCount = useRef(0);
+  const saveRequest = useRef('');
 
   useEffect(() => {
     if (!uid) return;
@@ -164,8 +164,7 @@ export function SessionFormModal({
     setShowCalendar(false);
     setRepeatEnabled(false);
     setRepeatCount(DEFAULT_REPEAT);
-    setProgress(null);
-    savedCount.current = 0;
+    saveRequest.current = generateQrToken();
 
     if (initialData?.date instanceof Date) {
       setSelectedDate(initialData.date);
@@ -380,11 +379,10 @@ export function SessionFormModal({
     const timeRangeFormatted = `${startTime}–${endTime} WIB`;
 
     try {
-      for (let i = savedCount.current; i < total; i++) {
-        setProgress({ done: i, total });
+      const inputs = Array.from({ length: total }, (_, i) => {
         const sessionDate = i === 0 ? selectedDate : addDays(selectedDate, i * 7);
 
-        await onSubmit({
+        return {
           courseName: courseName.trim(),
           courseCode: courseCode.trim(),
           courseId,
@@ -401,23 +399,12 @@ export function SessionFormModal({
           dateTimestamp: Timestamp.fromDate(sessionDate),
           startTime: startTime.trim(),
           endTime: endTime.trim(),
-        });
-        savedCount.current = i + 1;
-      }
-      savedCount.current = 0;
-      setProgress(null);
+        };
+      });
+      await onSubmit(inputs, saveRequest.current || (saveRequest.current = generateQrToken()));
       onClose();
-    } catch (err: any) {
-      const reason = err?.message || 'Gagal menyimpan sesi praktikum.';
-      if (savedCount.current > 0) {
-        setError(
-          `${savedCount.current} dari ${total} sesi sudah tersimpan. ${reason} ` +
-            'Tekan simpan lagi untuk melanjutkan sisanya.'
-        );
-      } else {
-        setError(reason);
-      }
-      setProgress(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Gagal menyimpan sesi praktikum.');
     } finally {
       setBusy(false);
     }
@@ -538,9 +525,7 @@ export function SessionFormModal({
   const lastRepeatDate = repeatValid ? addDays(selectedDate, (parsedRepeat - 1) * 7) : null;
 
   const saveLabel = busy
-    ? progress
-      ? `Menyimpan ${Math.min(progress.done + 1, progress.total)} dari ${progress.total}...`
-      : 'Menyimpan...'
+    ? 'Memeriksa dan menyimpan...'
     : mode === 'create'
       ? repeating && repeatValid
         ? `Simpan ${parsedRepeat} Sesi`

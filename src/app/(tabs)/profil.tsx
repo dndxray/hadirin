@@ -33,7 +33,6 @@ export default function ProfilScreen() {
   const [nim, setNim] = useState('');
   const [savingNim, setSavingNim] = useState(false);
   const [nimError, setNimError] = useState<string | null>(null);
-  const [editingNim, setEditingNim] = useState(false);
   const [editingProfile, setEditingProfile] = useState(false);
 
   const handleSaveNim = async () => {
@@ -46,7 +45,6 @@ export default function ProfilScreen() {
     setSavingNim(true);
     try {
       await saveNim(nim);
-      setEditingNim(false);
     } catch (failure) {
       setNimError(firebaseErrorMessage(failure));
     } finally {
@@ -98,7 +96,7 @@ export default function ProfilScreen() {
     .join(' · ');
   const displayName = profile?.name || currentUser.name;
   const displayEmail = profile?.email || currentUser.identifier;
-  const needNimForm = isPraktikanAccount && (!profile?.nim || editingNim);
+  const needNimForm = isPraktikanAccount && !profile?.nim;
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding">
@@ -157,18 +155,6 @@ export default function ProfilScreen() {
                     icon="card-outline"
                     label="NIM"
                     value={profile?.nim || 'Belum diisi'}
-                    action={
-                      profile?.nim && !editingNim
-                        ? {
-                            label: 'Ubah NIM',
-                            onPress: () => {
-                              setNim(profile.nim ?? '');
-                              setNimError(null);
-                              setEditingNim(true);
-                            },
-                          }
-                        : undefined
-                    }
                   />
                 </>
               ) : null}
@@ -178,9 +164,9 @@ export default function ProfilScreen() {
 
             {needNimForm ? (
               <View style={styles.nimForm}>
-                <Text style={styles.nimTitle}>{profile?.nim ? 'Ubah NIM' : 'Lengkapi NIM'}</Text>
+                <Text style={styles.nimTitle}>Lengkapi NIM</Text>
                 <Text style={styles.nimHint}>
-                  Asisten memakai NIM untuk mencari akunmu dan menambahkanmu ke sesi.
+                  Asisten memakai NIM untuk mencari akunmu dan menambahkanmu ke sesi. NIM yang sudah tersimpan akan terkunci.
                 </Text>
                 <AuthField
                   label="NIM"
@@ -196,17 +182,6 @@ export default function ProfilScreen() {
                 />
                 <AuthError message={nimError} />
                 <AuthButton title="Simpan NIM" loading={savingNim} onPress={() => void handleSaveNim()} />
-                {profile?.nim ? (
-                  <Pressable
-                    onPress={() => {
-                      setEditingNim(false);
-                      setNim('');
-                      setNimError(null);
-                    }}
-                  >
-                    <Text style={styles.nimCancel}>Batal</Text>
-                  </Pressable>
-                ) : null}
               </View>
             ) : null}
 

@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AuthButton, AuthError, authColors } from '@/components/auth-ui';
+import { downloadCsvTemplate } from '@/services/csv-template-service';
 import { CoursePicker } from '../aslab/components/CoursePicker';
 import { parseCsvText } from '@/utils/csv';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
@@ -69,6 +70,16 @@ export function LabCsvImportModal({ visible, onClose }: Props) {
     setCourseError(undefined);
     if (rows.length > 0) {
       setRows((prev) => revalidateRows(newCourseId, prev));
+    }
+  }
+
+  async function handleDownloadTemplate() {
+    if (saving) return;
+    setGlobalError(null);
+    try {
+      await downloadCsvTemplate('lab');
+    } catch (error) {
+      setGlobalError(error instanceof Error ? error.message : 'Gagal mengunduh template CSV.');
     }
   }
 
@@ -215,10 +226,16 @@ export function LabCsvImportModal({ visible, onClose }: Props) {
           <ScrollView contentContainerStyle={styles.body}>
             <CoursePicker value={courseId} onChange={handleSelectCourse} error={courseError} />
 
-            <Pressable onPress={handlePickFile} disabled={saving} style={styles.pickBtn}>
-              <Ionicons name="document-text-outline" size={18} color={authColors.navy} />
-              <Text style={styles.pickText}>{fileName ? `File: ${fileName}` : 'Pilih File CSV Laboratorium'}</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Pressable onPress={handleDownloadTemplate} disabled={saving} style={[styles.pickBtn, { flex: 1 }]}>
+                <Ionicons name="download-outline" size={18} color={authColors.navy} />
+                <Text style={styles.pickText}>Template CSV</Text>
+              </Pressable>
+              <Pressable onPress={handlePickFile} disabled={saving} style={[styles.pickBtn, { flex: 1.4 }]}>
+                <Ionicons name="document-text-outline" size={18} color={authColors.navy} />
+                <Text style={styles.pickText} numberOfLines={1}>{fileName ? `File: ${fileName}` : 'Pilih File CSV'}</Text>
+              </Pressable>
+            </View>
 
             <AuthError message={globalError} />
 

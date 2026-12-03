@@ -44,4 +44,5 @@ export type PlacementPreviewRow = {
   status: PreviewRowStatus;
   message: string;
   edited?: boolean;
+  skipped?: boolean;
 };

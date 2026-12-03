@@ -1,9 +1,7 @@
 import {
   Timestamp,
-  addDoc,
   collection,
   doc,
-  documentId,
   getDoc,
   getDocs,
   onSnapshot,
@@ -15,7 +13,13 @@ import {
 } from 'firebase/firestore';
 
 import { auth, db } from '@/lib/firebase';
-import { MAX_LAB_RADIUS_METERS, readLab } from '@/utils/attendance-location';
+import { addDoc } from 'firebase/firestore';
+import {
+  backendRequiredError,
+  callBackendJson,
+  isBackendUnavailableError,
+} from '@/services/backend-client';
+import { readProfiles } from '@/services/profile-directory';
 import { normalizeNim } from '@/utils/nim';
 import { hasRole } from '@/utils/roles';
 import { getSessionSchedule, getSessionStatus, normalizeSessionStatus } from '@/utils/session-status';
@@ -50,63 +54,8 @@ const userProfileCache = new Map<string, { name: string; nim: string }>();
 const aiInFlight = new Set<string>();
 const sessionStatusSyncInFlight = new Set<string>();
 
-// Jadwal sesi disimpan sebagai Timestamp supaya Firestore Rules bisa
-// membandingkannya dengan waktu server (presensi di luar jam ditolak server).
-function scheduleFields(data: Record<string, any>) {
-  const schedule = getSessionSchedule(data);
-  return schedule
-    ? {
-        opensAt: Timestamp.fromDate(schedule.start),
-        closesAt: Timestamp.fromDate(schedule.end),
-        scheduledStartAt: Timestamp.fromDate(schedule.start),
-        scheduledEndAt: Timestamp.fromDate(schedule.end),
-      }
-    : {};
-}
-
-async function assertAssignedAssistant(uid: string, courseId?: string, labId?: string) {
-  if (!courseId || !labId) {
-    throw new Error('Mata kuliah dan laboratorium sesi wajib dipilih.');
-  }
-
-  const [userSnap, assignmentsSnap, labSnap] = await Promise.all([
-    getDoc(doc(db, 'users', uid)),
-    getDocs(query(
-      collection(db, 'labAssignments'),
-      where('uid', '==', uid),
-      where('role', 'in', ['asprak', 'asisten']),
-      where('courseId', '==', courseId),
-      where('labId', '==', labId),
-    )),
-    getDoc(doc(db, 'labs', labId)),
-  ]);
-
-  if (!userSnap.exists() || (!hasRole(userSnap.data(), 'asprak') && !hasRole(userSnap.data(), 'asisten'))) {
-    throw new Error('Hanya Asprak yang dapat mengelola sesi.');
-  }
-  if (assignmentsSnap.empty) {
-    throw new Error('Laboratorium ini tidak termasuk penempatan Asprak akunmu.');
-  }
-  if (!labSnap.exists()) throw new Error('Laboratorium sesi tidak ditemukan.');
-
-  const labData = labSnap.data();
-  const lab = readLab(labSnap.id, labData);
-  if (lab.courseId !== courseId) {
-    throw new Error('Laboratorium tidak sesuai dengan mata kuliah sesi.');
-  }
-  if (!Number.isInteger(lab.graceMinutes) || lab.graceMinutes < 0) {
-    throw new Error('Grace period laboratorium belum valid. Hubungi Aslab.');
-  }
-  if (lab.radiusMeters < 1 || lab.radiusMeters > MAX_LAB_RADIUS_METERS) {
-    throw new Error('Radius laboratorium belum valid. Hubungi Aslab.');
-  }
-
-  return lab;
-}
-
 const QR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
-const QR_TOKEN_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const QR_TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 export function generateQrToken(length = 32): string {
   const bytes = new Uint8Array(length);
@@ -155,34 +104,19 @@ export async function ensureSessionQrToken(sessionId: string): Promise<string> {
 }
 
 export async function resolvePractitionerProfile(
-  uid: string
+  uid: string,
+  sessionId: string,
 ): Promise<{ name: string; nim: string }> {
-  if (userProfileCache.has(uid)) {
-    return userProfileCache.get(uid)!;
-  }
-
-  if (!db) {
-    const fallback = { name: `Praktikan (${uid.slice(0, 5)})`, nim: uid.slice(0, 8) };
-    userProfileCache.set(uid, fallback);
-    return fallback;
-  }
-
+  const key = `${auth.currentUser?.uid}:${sessionId}:${uid}`;
+  if (userProfileCache.has(key)) return userProfileCache.get(key)!;
   try {
-    const userDoc = await getDoc(doc(db, 'users', uid));
-    if (userDoc.exists()) {
-      const data = userDoc.data();
-      const name = data.name || 'Praktikan';
-      const nim = data.nim || 'Belum diisi';
-
-      const profile = { name, nim };
-      if (data.nim) userProfileCache.set(uid, profile);
+    const [profile] = await readProfiles({ sessionId, uids: [uid] });
+    if (profile) {
+      userProfileCache.set(key, profile);
       return profile;
     }
   } catch {}
-
-  const defaultProfile = { name: 'Praktikan', nim: uid.slice(0, 8) };
-  userProfileCache.set(uid, defaultProfile);
-  return defaultProfile;
+  return { name: 'Praktikan', nim: uid.slice(0, 8) };
 }
 
 export type ClassParticipant = { nim: string; name: string };
@@ -242,252 +176,230 @@ export async function resolveParticipantUids(
   }
 }
 
-export async function createSession(
-  input: SessionInput,
-  assistantName: string = 'Asisten'
-): Promise<string> {
-  const user = auth?.currentUser;
-  if (!user || !db) {
-    throw new Error('Autentikasi Firebase diperlukan untuk membuat sesi.');
-  }
+type ScheduledSessionInput = {
+  courseId?: string;
+  classId?: string;
+  labId?: string;
+  startMs: number;
+  endMs: number;
+  description: string;
+};
 
-  let dateTimestamp: Timestamp;
-  if (input.dateTimestamp instanceof Timestamp) {
-    dateTimestamp = input.dateTimestamp;
-  } else if (input.date instanceof Timestamp) {
-    dateTimestamp = input.date;
-  } else if (input.date instanceof Date) {
-    dateTimestamp = Timestamp.fromDate(input.date);
-  } else if (typeof input.date === 'string' && input.date.trim() && !isNaN(Date.parse(input.date))) {
-    dateTimestamp = Timestamp.fromDate(new Date(input.date));
-  } else {
-    dateTimestamp = Timestamp.fromDate(new Date());
-  }
-
-  try {
-    const courseId = input.courseId || input.courseCode?.toLowerCase();
-    const lab = await assertAssignedAssistant(user.uid, courseId, input.labId);
-    const schedule = getSessionSchedule({ ...input, dateTimestamp });
-    if (!schedule || schedule.start <= new Date()) {
-      throw new Error('Sesi harus dijadwalkan pada waktu mendatang.');
-    }
-
-    const docRef = await addDoc(collection(db, 'sessions'), {
-      courseName: input.courseName.trim(),
-      courseCode: input.courseCode?.trim() || '',
-      courseId,
-      classId: input.classId || '',
-      className: input.className.trim(),
-      dateLabel: input.dateLabel.trim(),
-      timeRange: input.timeRange.trim(),
-      room: input.room.trim(),
-      description: input.description?.trim() || '',
-      assistantName: assistantName || 'Asisten',
-      assistantId: user.uid,
-      status: 'upcoming',
-      participantIds: [],
-      date: dateTimestamp,
-      dateTimestamp: dateTimestamp,
-      startTime: input.startTime?.trim() || '',
-      endTime: input.endTime?.trim() || '',
-      ...scheduleFields({ ...input, dateTimestamp }),
-      qrToken: generateQrToken(),
-      labId: lab.id,
-      createdAt: serverTimestamp(),
-    });
-
-    return docRef.id;
-  } catch (err: any) {
-    if (err?.code === 'permission-denied') {
-      throw new Error('Izin ditolak (permission-denied).');
-    }
-    throw new Error(err?.message || 'Gagal menyimpan sesi ke Firestore.');
-  }
-}
-
-export async function updateSession(
-  sessionId: string,
-  input: Partial<SessionInput>
-): Promise<void> {
-  const user = auth?.currentUser;
-  if (!user || !db) {
-    throw new Error('Autentikasi Firebase diperlukan untuk mengubah sesi.');
-  }
-
-  const sessionRef = doc(db, 'sessions', sessionId);
-  const snap = await getDoc(sessionRef);
-
-  if (!snap.exists()) {
-    throw new Error('Sesi praktikum tidak ditemukan.');
-  }
-
-  const current = snap.data();
-  if (current.assistantId !== user.uid) {
-    throw new Error('Kamu bukan Asprak penanggung jawab sesi ini.');
-  }
-  if (normalizeSessionStatus(current.status) !== 'upcoming' || getSessionStatus(current) !== 'upcoming') {
-    throw new Error('Hanya sesi yang belum dimulai yang dapat diubah.');
-  }
-
-  const courseId = input.courseId ?? current.courseId;
-  const labId = input.labId ?? current.labId;
-  const lab = await assertAssignedAssistant(user.uid, courseId, labId);
-  const updatePayload: Record<string, any> = {
-    updatedAt: serverTimestamp(),
-    updatedByUid: user.uid,
-    courseId,
-    labId: lab.id,
+function toScheduledSession(input: Record<string, unknown>): ScheduledSessionInput {
+  const schedule = getSessionSchedule(input, false);
+  if (!schedule) throw new Error('Tanggal dan jam sesi belum lengkap atau tidak valid.');
+  return {
+    courseId: typeof input.courseId === 'string' ? input.courseId : undefined,
+    classId: typeof input.classId === 'string' ? input.classId : undefined,
+    labId: typeof input.labId === 'string' ? input.labId : undefined,
+    startMs: schedule.start.getTime(),
+    endMs: schedule.end.getTime(),
+    description: typeof input.description === 'string' ? input.description.trim() : '',
   };
+}
 
-  if (input.courseName !== undefined) updatePayload.courseName = input.courseName.trim();
-  if (input.courseCode !== undefined) updatePayload.courseCode = input.courseCode.trim();
-  if (input.courseId !== undefined) updatePayload.courseId = input.courseId;
-  if (input.className !== undefined) updatePayload.className = input.className.trim();
-  if (input.dateLabel !== undefined) updatePayload.dateLabel = input.dateLabel.trim();
-  if (input.timeRange !== undefined) updatePayload.timeRange = input.timeRange.trim();
-  if (input.room !== undefined) updatePayload.room = input.room.trim();
-  if (input.description !== undefined) updatePayload.description = input.description.trim();
-  if (input.startTime !== undefined) updatePayload.startTime = input.startTime.trim();
-  if (input.endTime !== undefined) updatePayload.endTime = input.endTime.trim();
-  if (input.classId !== undefined) {
-    updatePayload.classId = input.classId;
-  }
-
-  if (input.date !== undefined || input.dateTimestamp !== undefined) {
-    let dateTs: Timestamp;
-    if (input.dateTimestamp instanceof Timestamp) dateTs = input.dateTimestamp;
-    else if (input.date instanceof Timestamp) dateTs = input.date;
-    else if (input.date instanceof Date) dateTs = Timestamp.fromDate(input.date);
-    else if (typeof input.date === 'string' && !isNaN(Date.parse(input.date))) dateTs = Timestamp.fromDate(new Date(input.date));
-    else dateTs = Timestamp.fromDate(new Date());
-    updatePayload.date = dateTs;
-    updatePayload.dateTimestamp = dateTs;
-  }
-
-  Object.assign(updatePayload, scheduleFields({ ...current, ...updatePayload }));
-
+export async function createSessions(inputs: SessionInput[], requestId: string): Promise<string[]> {
   try {
-    await updateDoc(sessionRef, updatePayload);
-  } catch (err: any) {
-    throw new Error(err?.message || 'Gagal memperbarui sesi.');
+    const result = await callBackendJson<{ ids: string[] }>('/api/sessions/schedule', {
+      method: 'POST',
+      body: { input: inputs.map(toScheduledSession), requestId },
+      timeoutMs: 30_000,
+    });
+    return result.ids;
+  } catch (error) {
+    if (!isBackendUnavailableError(error)) throw error;
+    const user = auth.currentUser;
+    if (!user) throw new Error('Autentikasi diperlukan untuk membuat sesi.');
+    try {
+      const ids: string[] = [];
+      for (const input of inputs) {
+        const scheduled = toScheduledSession(input as unknown as Record<string, unknown>);
+        if (!scheduled.labId || !scheduled.courseId) {
+          throw new Error('Mata kuliah dan laboratorium sesi wajib dipilih.');
+        }
+        const existingSnap = await getDocs(
+          query(collection(db, 'sessions'), where('assistantId', '==', user.uid), where('labId', '==', scheduled.labId)),
+        );
+        const hasConflict = existingSnap.docs.some((d) => {
+          const data = d.data();
+          const st = normalizeSessionStatus(data.status);
+          if (st === 'closed') return false;
+          const sRange = getSessionSchedule(data, false);
+          if (!sRange) return false;
+          return scheduled.startMs < sRange.end.getTime() && scheduled.endMs > sRange.start.getTime();
+        });
+        if (hasConflict) {
+          throw new Error('Jadwal bentrok dengan sesi lain di laboratorium yang sama.');
+        }
+        const ref = await addDoc(collection(db, 'sessions'), {
+          courseName: input.courseName,
+          ...(input.courseCode ? { courseCode: input.courseCode } : {}),
+          courseId: scheduled.courseId,
+          ...(scheduled.classId ? { classId: scheduled.classId } : {}),
+          className: input.className,
+          dateLabel: input.dateLabel,
+          timeRange: input.timeRange,
+          room: input.room,
+          ...(scheduled.description ? { description: scheduled.description } : {}),
+          assistantName: user.displayName || 'Asprak',
+          assistantId: user.uid,
+          status: 'upcoming',
+          participantIds: [],
+          date: Timestamp.fromMillis(scheduled.startMs),
+          dateTimestamp: Timestamp.fromMillis(scheduled.startMs),
+          startTime: input.startTime ?? '',
+          endTime: input.endTime ?? '',
+          opensAt: Timestamp.fromMillis(scheduled.startMs),
+          closesAt: Timestamp.fromMillis(scheduled.endMs),
+          scheduledStartAt: Timestamp.fromMillis(scheduled.startMs),
+          scheduledEndAt: Timestamp.fromMillis(scheduled.endMs),
+          qrToken: generateQrToken(),
+          labId: scheduled.labId,
+          createdAt: serverTimestamp(),
+        });
+        ids.push(ref.id);
+      }
+      return ids;
+    } catch (fbError) {
+      if ((fbError as { code?: string })?.code === 'permission-denied') {
+        throw backendRequiredError('membuat jadwal sesi');
+      }
+      throw fbError;
+    }
   }
 }
 
-// FIX: Saat sesi dibuka, tarik peserta terbaru dari labAssignments
-export async function setSessionStatus(
-  sessionId: string,
-  newStatus: 'open' | 'closed'
-): Promise<void> {
-  const user = auth?.currentUser;
-  if (!user || !db) throw new Error('Autentikasi Firebase diperlukan.');
+export async function createSession(input: SessionInput): Promise<string> {
+  const [id] = await createSessions([input], generateQrToken());
+  return id;
+}
 
-  const sessionRef = doc(db, 'sessions', sessionId);
-  const snap = await getDoc(sessionRef);
-
-  if (!snap.exists()) throw new Error('Sesi praktikum tidak ditemukan di server.');
-
-  const sessionData = snap.data();
-  if (newStatus === 'open') {
-    if (normalizeSessionStatus(sessionData.status) !== 'upcoming') {
-      throw new Error('Hanya sesi yang belum dibuka yang dapat dimulai.');
-    }
-    const schedule = getSessionSchedule(sessionData);
-    if (!schedule) throw new Error('Jadwal sesi belum lengkap dan tidak dapat dibuka.');
-    const lab = await assertAssignedAssistant(user.uid, sessionData.courseId, sessionData.labId);
-    if (!sessionData.classId) throw new Error('Kelas sesi belum ditentukan.');
-    // Saat sesi dibuka, ambil peserta dari penempatan dengan mata kuliah, kelas, dan lab yang sama.
-    const assignmentsSnap = await getDocs(query(
-      collection(db, 'labAssignments'),
-      where('role', '==', 'praktikan'),
-      where('courseId', '==', sessionData.courseId),
-      where('classId', '==', sessionData.classId),
-      where('labId', '==', sessionData.labId),
-    ));
-    const participantIds = Array.from(new Set(assignmentsSnap.docs
-      .map((item) => item.data().uid)
-      .filter((uid): uid is string => typeof uid === 'string' && uid.length > 0)));
-    if (participantIds.length === 0) {
-      throw new Error('Belum ada praktikan yang ditempatkan pada kelas dan laboratorium ini.');
-    }
-
-    const participantSnapshots: {
-      uid: string;
-      name: string;
-      nim: string;
-      avatarId?: string;
-      avatarColor?: string;
-    }[] = [];
-    for (let i = 0; i < participantIds.length; i += 30) {
-      const chunk = participantIds.slice(i, i + 30);
-      const usersSnap = await getDocs(query(
-        collection(db, 'users'),
-        where(documentId(), 'in', chunk),
-      ));
-      participantSnapshots.push(...usersSnap.docs.map((participant) => {
-        const data = participant.data();
-        if (!hasRole(data, 'praktikan')) {
-          throw new Error('Penempatan memuat akun yang bukan praktikan. Hubungi Aslab.');
-        }
-        return {
-          uid: participant.id,
-          name: String(data.name ?? 'Praktikan'),
-          nim: String(data.nim ?? '-'),
-          ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
-          ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}),
-        };
-      }));
-    }
-    if (participantSnapshots.length !== participantIds.length) {
-      throw new Error('Ada akun praktikan pada penempatan yang tidak dapat ditemukan.');
-    }
-    // Simpan UID peserta untuk listener praktikan dan salin rincian peserta ke sesi.
+export async function updateSession(sessionId: string, input: Partial<SessionInput>): Promise<void> {
+  if (!auth.currentUser) throw new Error('Autentikasi diperlukan untuk mengubah sesi.');
+  const snapshot = await getDoc(doc(db, 'sessions', sessionId));
+  if (!snapshot.exists()) throw new Error('Sesi praktikum tidak ditemukan.');
+  const merged = { ...snapshot.data(), ...input };
+  try {
+    await callBackendJson('/api/sessions/schedule', {
+      method: 'POST',
+      body: { input: [toScheduledSession(merged)], sessionId },
+    });
+  } catch (error) {
+    if (!isBackendUnavailableError(error)) throw error;
+    const scheduled = toScheduledSession(merged);
     try {
-      await updateDoc(sessionRef, {
-        status: newStatus,
-        participantIds: participantSnapshots.map((participant) => participant.uid),
-        participantSnapshots,
-        openedAt: serverTimestamp(),
-        openedByUid: user.uid,
-        scheduledStartAt: Timestamp.fromDate(schedule.start),
-        scheduledEndAt: Timestamp.fromDate(schedule.end),
-        attendanceRadiusMeters: lab.radiusMeters,
-        graceMinutes: lab.graceMinutes,
-        labSnapshot: {
-          id: lab.id,
-          courseId: lab.courseId,
-          name: lab.name,
-          locationLabel: lab.locationLabel ?? '',
-          latitude: lab.latitude,
-          longitude: lab.longitude,
-          radiusMeters: lab.radiusMeters,
-          graceMinutes: lab.graceMinutes,
-        },
+      await updateDoc(doc(db, 'sessions', sessionId), {
+        ...(input.courseName !== undefined ? { courseName: input.courseName } : {}),
+        ...(input.courseId !== undefined ? { courseId: input.courseId } : {}),
+        ...(input.classId !== undefined ? { classId: input.classId } : {}),
+        ...(input.className !== undefined ? { className: input.className } : {}),
+        ...(input.dateLabel !== undefined ? { dateLabel: input.dateLabel } : {}),
+        ...(input.timeRange !== undefined ? { timeRange: input.timeRange } : {}),
+        ...(input.room !== undefined ? { room: input.room } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.labId !== undefined ? { labId: input.labId } : {}),
+        ...(input.startTime !== undefined ? { startTime: input.startTime } : {}),
+        ...(input.endTime !== undefined ? { endTime: input.endTime } : {}),
+        date: Timestamp.fromMillis(scheduled.startMs),
+        dateTimestamp: Timestamp.fromMillis(scheduled.startMs),
+        opensAt: Timestamp.fromMillis(scheduled.startMs),
+        closesAt: Timestamp.fromMillis(scheduled.endMs),
+        scheduledStartAt: Timestamp.fromMillis(scheduled.startMs),
+        scheduledEndAt: Timestamp.fromMillis(scheduled.endMs),
         updatedAt: serverTimestamp(),
+        updatedByUid: auth.currentUser.uid,
       });
-    } catch (error: any) {
-      if (error?.code === 'permission-denied') {
-        throw new Error('Server menolak membuka sesi. Pastikan waktu server sudah masuk jadwal dan sesi belum berakhir, lalu coba lagi.');
+    } catch (fbError) {
+      if ((fbError as { code?: string })?.code === 'permission-denied') {
+        throw backendRequiredError('mengubah jadwal sesi');
       }
-      throw error;
+      throw fbError;
     }
-    return;
+  }
+}
+
+export async function setSessionStatus(sessionId: string, newStatus: 'open' | 'closed'): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Autentikasi Firebase diperlukan.');
+  if (newStatus === 'open') {
+    try {
+      await callBackendJson('/api/sessions/open', { method: 'POST', body: { sessionId } });
+      return;
+    } catch (error) {
+      if (!isBackendUnavailableError(error)) throw error;
+      try {
+        const sessionRef = doc(db, 'sessions', sessionId);
+        const sessionSnap = await getDoc(sessionRef);
+        if (!sessionSnap.exists()) throw new Error('Sesi praktikum tidak ditemukan.');
+        const session = sessionSnap.data();
+        const labSnap = await getDoc(doc(db, 'labs', String(session.labId ?? '')));
+        if (!labSnap.exists()) throw new Error('Laboratorium sesi tidak ditemukan.');
+        const lab = labSnap.data();
+        const assignSnap = await getDocs(
+          query(
+            collection(db, 'labAssignments'),
+            where('role', '==', 'praktikan'),
+            where('courseId', '==', session.courseId),
+            where('labId', '==', session.labId),
+          ),
+        );
+        const filteredAssigns = assignSnap.docs.filter((d) =>
+          !session.classId || d.data().classId === session.classId,
+        );
+        const uids = [...new Set(filteredAssigns.map((d) => String(d.data().uid ?? '')).filter(Boolean))];
+        if (uids.length === 0) {
+          throw new Error('Belum ada praktikan yang ditempatkan di lab & kelas sesi ini.');
+        }
+        const profiles = await readProfiles({ courseId: String(session.courseId), uids });
+        const profileMap = new Map(profiles.map((p) => [p.uid, p]));
+        const participantSnapshots = uids.map((uid) => ({
+          uid,
+          name: profileMap.get(uid)?.name ?? 'Praktikan',
+          nim: profileMap.get(uid)?.nim ?? '',
+        }));
+        const graceMinutes = typeof lab.graceMinutes === 'number' ? lab.graceMinutes : 0;
+        await updateDoc(sessionRef, {
+          status: 'open',
+          participantIds: uids,
+          participantSnapshots,
+          openedAt: serverTimestamp(),
+          openedByUid: user.uid,
+          attendanceRadiusMeters: lab.radiusMeters,
+          graceMinutes,
+          labSnapshot: {
+            id: labSnap.id,
+            courseId: lab.courseId,
+            name: lab.name,
+            locationLabel: lab.locationLabel ?? '',
+            latitude: lab.latitude,
+            longitude: lab.longitude,
+            radiusMeters: lab.radiusMeters,
+            graceMinutes,
+          },
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (fbError) {
+        if ((fbError as { code?: string })?.code === 'permission-denied') {
+          throw backendRequiredError('membuka sesi');
+        }
+        throw fbError;
+      }
+    }
   }
 
-  if (
-    sessionData.assistantId !== user.uid ||
-    normalizeSessionStatus(sessionData.status) !== 'open'
-  ) {
+  const sessionRef = doc(db, 'sessions', sessionId);
+  const snapshot = await getDoc(sessionRef);
+  const session = snapshot.data();
+  if (session?.assistantId !== user.uid || normalizeSessionStatus(session.status) !== 'open') {
     throw new Error('Sesi ini tidak sedang berjalan sebagai tanggung jawabmu.');
   }
   try {
     await updateDoc(sessionRef, {
-      status: 'closed',
-      closedAt: serverTimestamp(),
-      closedByUid: user.uid,
-      updatedAt: serverTimestamp(),
+      status: 'closed', closedAt: serverTimestamp(), closedByUid: user.uid, updatedAt: serverTimestamp(),
     });
-  } catch (error: any) {
-    if (error?.code === 'permission-denied') {
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'permission-denied') {
       throw new Error('Server menolak menutup sesi. Sesi mungkin sudah berakhir atau bukan lagi tanggung jawab akun ini.');
     }
     throw error;
@@ -623,7 +535,7 @@ export function subscribeSessionAttendances(
       const enriched: Attendance[] = await Promise.all(
         records.map(async (rec: any) => {
           if (rec.practitionerName && rec.practitionerNim) return rec;
-          const profile = await resolvePractitionerProfile(rec.practitionerId);
+          const profile = await resolvePractitionerProfile(rec.practitionerId, sessionId);
           return {
             ...rec,
             practitionerName: rec.practitionerName || profile.name,
@@ -690,7 +602,7 @@ export function subscribePermissionRequests(
 
       const enriched = await Promise.all(records.map(async (record) => {
         if (record.practitionerName && record.practitionerNim) return record;
-        const profile = await resolvePractitionerProfile(record.practitionerId);
+        const profile = await resolvePractitionerProfile(record.practitionerId, record.sessionId);
         return {
           ...record,
           practitionerName: record.practitionerName || profile.name,
@@ -813,7 +725,8 @@ export async function decidePermissionRequest(
   if (session.assistantId !== user.uid) {
     throw new Error('Kamu bukan Asprak penanggung jawab sesi ini.');
   }
-  await assertAssignedAssistant(user.uid, session.courseId, session.labId);
+  const placement = await getDoc(doc(db, 'labAssignments', `${session.courseId}_asprak_${user.uid}`));
+  if (placement.data()?.labId !== session.labId) throw new Error('Kamu sudah tidak ditempatkan di laboratorium sesi ini.');
 
   await updateDoc(ref, {
     status: decision,

@@ -10,10 +10,11 @@ type Props = {
   sessions: ClassSchedule[]; 
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
   onClose: () => void;
 };
 
-export function LabInfoSheet({ lab, sessions = [], loading, error, onClose }: Props) {
+export function LabInfoSheet({ lab, sessions = [], loading, error, onRetry, onClose }: Props) {
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
@@ -39,11 +40,12 @@ export function LabInfoSheet({ lab, sessions = [], loading, error, onClose }: Pr
               <View style={styles.centerBox}>
                 <Ionicons name="alert-circle-outline" size={32} color={authColors.danger} />
                 <Text style={styles.errorMsg}>{error}</Text>
+                <Pressable accessibilityRole="button" onPress={onRetry}><Text style={styles.timeText}>Coba lagi</Text></Pressable>
               </View>
             ) : sessions.length === 0 ? (
               <View style={styles.centerBox}>
                 <Ionicons name="calendar-outline" size={32} color={authColors.muted} />
-                <Text style={styles.msg}>Belum ada jadwal praktikum di lab ini.</Text>
+                <Text style={styles.msg}>Belum ada jadwal aktif atau mendatang yang dapat dilihat oleh akunmu di lab ini.</Text>
               </View>
             ) : (
               <View style={styles.section}>
@@ -65,6 +67,7 @@ function CardClass({ data }: { data: ClassSchedule }) {
         <Text style={styles.cardTitle}>{data.course}</Text>
       </View>
       <Text style={styles.cardClass}>{data.name}</Text>
+      <Text style={styles.timeText}>{data.active ? 'Sedang berjalan' : 'Mendatang'} · {data.time}</Text>
       <View style={styles.timeRow}>
         <Ionicons name="location-outline" size={14} color={authColors.muted} />
         <Text style={styles.timeText}>{data.room}</Text>

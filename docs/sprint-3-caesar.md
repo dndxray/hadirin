@@ -1,5 +1,9 @@
 # Sprint 3 Caesar: Presensi, Lokasi, QR, dan Penerimaan Push
 
+**Status dokumen: catatan kontribusi branch Caesar pada 23 November 2026, sebelum penggabungan lab/Maps/QR/notifikasi anggota lain.** Kontrak awal dan hasil tes di sini bukan bukti integrasi main terbaru sudah cocok. Jangan menjalankan fixture, build, atau deployment hanya untuk membaca konteks.
+
+Untuk source aktif gunakan [indeks](README.md), [Database](database-firestore.md), [Integrasi dan alur](integrasi-dan-alur.md), serta [Kondisi proyek](kondisi-proyek.md). [Sprint 3 umum](sprint-3.md) menjelaskan tugas seluruh tim dan snapshot sesudah merge.
+
 Branch: `feature/location-attendance-and-notifications`, berangkat dari `main` `3498c72` pada 23 November 2026. PM Sprint 3: Fadhil. Tidak ada push, perubahan Firebase Console, atau deployment Rules dalam pengerjaan ini.
 
 ## Cakupan implementasi

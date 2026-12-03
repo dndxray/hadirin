@@ -14,7 +14,7 @@ service cloud.firestore {
     function hasRole(roleName) {
       return signedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        (roleName in profileDoc().data.get('roles', []) || profileDoc().data.role == roleName);
+        (roleName in profileDoc().data.get('roles', []) || profileDoc().data.get('role', '') == roleName);
     }
 
     function isAslab() {
@@ -59,26 +59,33 @@ service cloud.firestore {
     }
 
     // --- FUNGSI VALIDASI LAB ---
-    function validLab(data) {
-      return data.keys().hasOnly(['name', 'latitude', 'longitude', 'radiusMeters', 'courseId', 'locationLabel', 'graceMinutes'])
-        && data.keys().hasAll(['name', 'latitude', 'longitude', 'radiusMeters', 'courseId'])
+    function validLabFields(data) {
+      return data.keys().hasAll(['name', 'latitude', 'longitude', 'radiusMeters', 'courseId'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.courseId is string && data.courseId.size() > 0
         && (!('locationLabel' in data) || data.locationLabel is string)
         && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
         && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
         && data.radiusMeters is number && data.radiusMeters >= 1 && data.radiusMeters <= 1000
-        && data.graceMinutes is number && data.graceMinutes >= 0 && data.graceMinutes <= 120;
+        && data.get('graceMinutes', 0) is number && data.get('graceMinutes', 0) >= 0
+        && data.get('graceMinutes', 0) <= 120;
+    }
+
+    function validLab(data, labId) {
+      return validLabFields(data)
+        && data.keys().hasOnly(['id', 'name', 'latitude', 'longitude', 'radiusMeters', 'courseId', 'locationLabel', 'graceMinutes'])
+        && data.get('id', labId) == labId;
     }
 
     // --- KOLEKSI USERS ---
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAslab() || isAsprakApproved());
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
       allow create: if signedIn() && request.auth.uid == uid
                     && request.resource.data.role in ['asprak', 'praktikan', 'asisten']
                     && validNim(request.resource.data)
                     && validPushTokens(request.resource.data)
-                    && request.resource.data.get('roles', [request.resource.data.role]).hasOnly(['praktikan', 'asprak', 'asisten'])
+                    && request.resource.data.get('roles', [request.resource.data.role]) == [request.resource.data.role]
                     && (!(request.resource.data.role in ['asprak', 'asisten'])
                         || request.resource.data.get('approvalStatus', '') == 'pending');
       allow update: if signedIn() && request.auth.uid == uid
@@ -93,7 +100,7 @@ service cloud.firestore {
 
     // --- KOLEKSI SCOPE & MASTER DATA (Hanya Seed / Admin SDK) ---
     match /aslabScopes/{scopeId} {
-      allow read: if signedIn();
+      allow read: if isAslab() && resource.data.uid == request.auth.uid;
       allow write: if false;
     }
 
@@ -116,11 +123,11 @@ service cloud.firestore {
     // --- KOLEKSI LABS (Hanya Aslab di Scope) ---
     match /labs/{labId} {
       allow read: if signedIn();
-      allow create: if isAslabFor(request.resource.data.courseId) && validLab(request.resource.data);
+      allow create: if isAslabFor(request.resource.data.courseId) && validLab(request.resource.data, labId);
       allow update: if isAslabFor(resource.data.courseId)
                     && isAslabFor(request.resource.data.courseId)
-                    && validLab(request.resource.data);
-      allow delete: if isAslabFor(resource.data.courseId);
+                    && validLab(request.resource.data, labId);
+      allow delete: if false;
     }
 
     // --- KOLEKSI PENEMPATAN & RIWAYAT PINDAH LAB (Hanya Aslab di Scope) ---
@@ -132,23 +139,14 @@ service cloud.firestore {
           && resource.data.role == 'praktikan'
           && asprakPlaced(resource.data.courseId, resource.data.labId))
       );
-      allow create, update: if isAslabFor(request.resource.data.courseId)
-        && assignmentId == request.resource.data.courseId + '_' + request.resource.data.role + '_' + request.resource.data.uid
-        && request.resource.data.role in ['praktikan', 'asprak']
-        && request.resource.data.labId is string
-        && request.resource.data.effectiveAt == request.time;
+      allow create, update: if false;
       allow delete: if isAslabFor(resource.data.courseId);
     }
 
     match /assignmentMoves/{moveId} {
       allow read: if signedIn()
         && (resource.data.uid == request.auth.uid || isAslabFor(resource.data.courseId));
-      allow create: if isAslabFor(request.resource.data.courseId)
-        && request.resource.data.movedBy == request.auth.uid
-        && request.resource.data.movedAt == request.time
-        && request.resource.data.fromLabId is string
-        && request.resource.data.toLabId is string;
-      allow update, delete: if false;
+      allow write: if false;
     }
 
     // --- FUNGSI BANTUAN SESI & PRESENSI ---
@@ -184,13 +182,14 @@ service cloud.firestore {
         'room': s.room, 'assistantName': s.assistantName
       };
     }
-    // Server menghitung ulang jarak dari posisi kiriman ke titik lab yang aktif.
+    // Gunakan salinan sesi yang dibekukan saat dibuka. Sesi lama memakai lab aktif.
     function validAttendanceLocation(data) {
       let s = sessionData(data.sessionId);
-      let lab = get(/databases/$(database)/documents/labs/$(s.labId)).data;
+      let lab = 'labSnapshot' in s
+        ? s.labSnapshot : get(/databases/$(database)/documents/labs/$(s.labId)).data;
       let radius = s.get('attendanceRadiusMeters', lab.radiusMeters);
       let location = data.location;
-      return validLab(lab) && data.labId == s.labId
+      return validLab(lab, s.labId) && lab.courseId == s.courseId && data.labId == s.labId
         && radius is number && radius >= 1 && radius <= 1000
         && location.keys().hasOnly(['point', 'accuracy', 'observedAt'])
         && location.point is latlng
@@ -284,13 +283,22 @@ service cloud.firestore {
           && request.time >= resource.data.scheduledStartAt
           && request.time < resource.data.scheduledEndAt
           && request.resource.data.attendanceRadiusMeters == lab.radiusMeters
-          && request.resource.data.graceMinutes == lab.graceMinutes
+          && request.resource.data.graceMinutes == lab.get('graceMinutes', 0)
           && request.resource.data.participantIds is list
           && request.resource.data.participantIds.size() > 0
           && request.resource.data.participantIds.size() <= 500
           && request.resource.data.participantSnapshots is list
           && request.resource.data.participantSnapshots.size() == request.resource.data.participantIds.size()
-          && request.resource.data.labSnapshot.id == resource.data.labId;
+          && request.resource.data.labSnapshot == {
+            'id': resource.data.labId,
+            'courseId': lab.courseId,
+            'name': lab.name,
+            'locationLabel': lab.get('locationLabel', ''),
+            'latitude': lab.latitude,
+            'longitude': lab.longitude,
+            'radiusMeters': lab.radiusMeters,
+            'graceMinutes': lab.get('graceMinutes', 0)
+          };
       }
 
       // Tutup sesi: hanya penanggung jawab yang tercatat, hanya selama sesi berjalan.
@@ -329,10 +337,8 @@ service cloud.firestore {
       allow read: if (isAsprakApproved() && resource.data.assistantId == request.auth.uid)
                   || (isPraktikan() && request.auth.uid in resource.data.participantIds)
                   || isAslabFor(resource.data.courseId);
-      allow create: if createsUpcoming();
-      allow update: if editsUpcoming()
-                    || opensSession()
-                    || closesRunningSession()
+      allow create: if false;
+      allow update: if closesRunningSession()
                     || expiresSession()
                     || backfillsQrToken();
       allow delete: if ownsThis() && resource.data.status == 'upcoming';
@@ -348,8 +354,9 @@ service cloud.firestore {
         || ownsSession(resource.data.sessionId)
         || aslabOfSession(resource.data.sessionId);
       allow create: if isPraktikan()
-        && request.resource.data.keys().hasOnly(['sessionId', 'practitionerId', 'checkedInAt', 'session', 'labId', 'method', 'location', 'qrToken', 'timeliness'])
+        && request.resource.data.keys().hasOnly(['sessionId', 'practitionerId', 'checkedInAt', 'session', 'labId', 'method', 'location', 'qrToken', 'evaluationPending'])
         && request.resource.data.keys().hasAll(['sessionId', 'practitionerId', 'checkedInAt', 'session', 'labId', 'method', 'location'])
+        && request.resource.data.get('evaluationPending', true) == true
         && request.resource.data.practitionerId == request.auth.uid
         && id == request.resource.data.sessionId + '_' + request.auth.uid
         && participant(request.resource.data.sessionId)
@@ -420,8 +427,7 @@ service cloud.firestore {
 
     // --- KOLEKSI PERCOBAAN PEMBAYARAN MIDTRANS (Fadhil) ---
     match /paymentAttempts/{orderId} {
-      allow get: if signedIn() && (resource == null || resource.data.practitionerId == request.auth.uid);
-      allow list: if signedIn() && resource.data.practitionerId == request.auth.uid;
+      allow read: if isPraktikan() && resource.data.practitionerId == request.auth.uid;
       allow write: if false;
     }
 
@@ -436,12 +442,9 @@ service cloud.firestore {
       allow read: if signedIn() && resource.data.toUserId == request.auth.uid;
       allow update: if signedIn()
         && resource.data.toUserId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow create: if (isAsprakApproved() || isAslab())
-        && request.resource.data.keys().hasOnly(['toUserId', 'type', 'title', 'body', 'sessionId', 'createdAt', 'read'])
-        && request.resource.data.toUserId is string
-        && request.resource.data.read == false;
-      allow delete: if false;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+      allow create, delete: if false;
     }
   }
 }

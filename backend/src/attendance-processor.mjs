@@ -29,7 +29,9 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
     const attendanceRef = db.collection('attendance').doc(attendanceId);
     const attendanceSnap = await transaction.get(attendanceRef);
     if (!attendanceSnap.exists) {
-      throw new Error('Data presensi tidak ditemukan.');
+      const error = new Error('Data presensi tidak ditemukan.');
+      error.statusCode = 404;
+      throw error;
     }
 
     const attendance = attendanceSnap.data();
@@ -55,6 +57,7 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
 
     // SRS-59 / SRS-58: Izin disetujui tidak menghasilkan tagihan
     if (permissionSnap.exists && permissionSnap.data()?.status === 'approved') {
+      if (attendance.evaluationPending === true) transaction.update(attendanceRef, { evaluationPending: false });
       return {
         attendanceId,
         timeliness: attendance.timeliness ?? null,
@@ -65,6 +68,7 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
 
     // Jika sudah pernah dievaluasi dan (bukan late atau tagihan sudah ada), kembalikan secara idempoten
     if (attendance.timeliness && (attendance.timeliness === 'on_time' || fineBillSnap.exists)) {
+      if (attendance.evaluationPending === true) transaction.update(attendanceRef, { evaluationPending: false });
       return {
         attendanceId,
         timeliness: attendance.timeliness,
@@ -86,6 +90,7 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
     const evaluation = evaluateTimeliness(checkedInAtMs, scheduledStartAtMs, graceMinutes);
 
     transaction.update(attendanceRef, {
+      evaluationPending: false,
       timeliness: evaluation.timeliness,
       timelinessEvaluatedAt: clock.serverTimestamp(),
       graceMinutesSnapshot: graceMinutes,
@@ -132,4 +137,40 @@ export async function processAttendanceRecord(db, attendanceId, options = {}) {
       billId: evaluation.timeliness === 'late' ? attendanceId : null,
     };
   });
+}
+
+export function startAttendanceWorker(db, options = {}) {
+  const { logger = console, intervalMs = 30_000 } = options;
+  const pending = db.collection('attendance').where('evaluationPending', '==', true);
+  const batchSize = 50;
+  let active = true;
+  let running = false;
+  let cursor;
+
+  async function recover() {
+    if (!active || running) return;
+    running = true;
+    try {
+      const page = cursor ? pending.startAfter(cursor) : pending;
+      const snapshot = await page.limit(batchSize).get();
+      cursor = snapshot.size === batchSize ? snapshot.docs.at(-1) : undefined;
+      for (const doc of snapshot.docs) {
+        if (!active) return;
+        try {
+          await processAttendanceRecord(db, doc.id, options);
+        } catch (error) {
+          logger.warn('[Hadirin] Evaluasi presensi akan dicoba ulang.', doc.id, error.message);
+        }
+      }
+    } catch (error) {
+      logger.warn('[Hadirin] Antrean evaluasi presensi belum dapat diperiksa.', error.message);
+    } finally {
+      running = false;
+    }
+  }
+
+  void recover();
+  const timer = setInterval(recover, intervalMs);
+  timer.unref?.();
+  return () => { active = false; clearInterval(timer); };
 }

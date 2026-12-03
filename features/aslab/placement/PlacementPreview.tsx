@@ -27,6 +27,7 @@ type Props = {
   submitting: boolean;
   error: string | null;
   onEditIdentifier: (rowNumber: number, nextIdentifier: string) => void;
+  onToggleSkip?: (rowNumber: number) => void;
   onConfirmSave: () => void;
   onClose: () => void;
 };
@@ -51,6 +52,7 @@ export function PlacementPreview({
   submitting,
   error,
   onEditIdentifier,
+  onToggleSkip,
   onConfirmSave,
   onClose,
 }: Props) {
@@ -185,10 +187,24 @@ export function PlacementPreview({
                       </View>
                       <Pressable
                         onPress={() => startEdit(row)}
+                        accessibilityLabel={`Edit baris ${row.rowNumber}`}
                         style={styles.editBtn}
                       >
                         <Ionicons name="create-outline" size={16} color={authColors.navy} />
                       </Pressable>
+                      {onToggleSkip && (row.status === 'valid' || row.status === 'diedit' || (row.status === 'skip' && row.skipped)) ? (
+                        <Pressable
+                          onPress={() => onToggleSkip(row.rowNumber)}
+                          accessibilityLabel={row.skipped ? `Ikutkan baris ${row.rowNumber}` : `Lewati baris ${row.rowNumber}`}
+                          style={styles.editBtn}
+                        >
+                          <Ionicons
+                            name={row.skipped ? 'add-circle-outline' : 'remove-circle-outline'}
+                            size={16}
+                            color={row.skipped ? authColors.navy : '#92400E'}
+                          />
+                        </Pressable>
+                      ) : null}
                     </View>
                   )}
                 </View>

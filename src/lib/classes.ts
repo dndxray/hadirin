@@ -3,7 +3,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -15,6 +14,7 @@ import {
 } from 'firebase/firestore';
 
 import { db } from '@/lib/firebase';
+import { readProfiles } from '@/services/profile-directory';
 
 export type Participant = {
   uid?: string;
@@ -246,18 +246,9 @@ export function subscribeAsprakClasses(
                   })).filter((assignment) => assignment.uid && assignment.classId));
                   coursePraktikanAssignments = Array.from(assignmentGroups.values()).flat();
                   const version = ++profileLoadVersion;
-                  const participantUids = Array.from(new Set(coursePraktikanAssignments.map((item) => item.uid)));
-                  void Promise.all(participantUids.map(async (participantUid) => {
-                    const profile = await getDoc(doc(db, 'users', participantUid));
-                    if (!profile.exists()) return null;
-                    const data = profile.data();
-                    return [participantUid, {
-                      name: String(data.name ?? 'Praktikan'),
-                      nim: String(data.nim ?? '-'),
-                      ...(typeof data.avatarId === 'string' ? { avatarId: data.avatarId } : {}),
-                      ...(typeof data.avatarColor === 'string' ? { avatarColor: data.avatarColor } : {}),
-                    }] as const;
-                  })).then((profiles) => {
+                  void Promise.all(scopes.map(({ courseId }) => readProfiles({
+                    courseId, uids: coursePraktikanAssignments.filter((item) => item.courseId === courseId).map((item) => item.uid),
+                  }))).then((profileGroups) => {
                     if (!active || generation !== scopeGeneration || version !== profileLoadVersion) return;
                     const nextUserMap = new Map<string, {
                       name: string;
@@ -265,9 +256,7 @@ export function subscribeAsprakClasses(
                       avatarId?: string;
                       avatarColor?: string;
                     }>();
-                    profiles.forEach((profile) => {
-                      if (profile) nextUserMap.set(profile[0], profile[1]);
-                    });
+                    profileGroups.flat().forEach((profile) => nextUserMap.set(profile.uid, profile));
                     userMap = nextUserMap;
                     emit();
                   }).catch((error) => {

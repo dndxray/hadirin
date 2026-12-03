@@ -25,6 +25,7 @@ export function AttendanceConfirmationModal({
   onConfirm,
   onViewHistory,
 }: AttendanceConfirmationModalProps) {
+  if (phase === 'closed') return null;
   const isConfirm = phase === 'confirm';
   const isSuccess = phase === 'success';
   const positive = isConfirm || isSuccess;
@@ -58,7 +59,7 @@ export function AttendanceConfirmationModal({
       onRequestClose={() => { if (!busy) onClose(); }}
       statusBarTranslucent
       transparent
-      visible={phase !== 'closed'}
+      visible
     >
       <Pressable style={styles.overlay} onPress={() => { if (!busy) onClose(); }}>
         <Pressable style={styles.sheet} onPress={() => {}} accessibilityViewIsModal>

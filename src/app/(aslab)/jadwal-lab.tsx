@@ -8,11 +8,9 @@ import { authColors } from '@/components/auth-ui';
 import { BackButton } from '@/components/back-button';
 import { useAuth } from '@/context/auth-context';
 import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
-import { DAY_FULL, getWeekRange, MONTH_FULL, sessionMs, weekRangeLabel } from '@/utils/schedule';
+import { getWibPeriodRange, sessionMs, type CalendarPeriod } from '@/utils/schedule';
 import { getSessionSchedule, getSessionStatus } from '@/utils/session-status';
 import { useLabs } from '../../../features/lab-management/use-labs';
-
-type Period = 'day' | 'week' | 'month';
 
 type LabScheduleSession = {
   id: string;
@@ -25,7 +23,7 @@ type LabScheduleSession = {
   assistantName?: string;
 };
 
-const PERIODS: { key: Period; label: string }[] = [
+const PERIODS: { key: CalendarPeriod; label: string }[] = [
   { key: 'day', label: 'Hari' },
   { key: 'week', label: 'Minggu' },
   { key: 'month', label: 'Bulan' },
@@ -37,30 +35,6 @@ const GROUPS = [
   { status: 'closed', title: 'Riwayat' },
 ] as const;
 
-/** Rentang waktu sesuai filter. offset 0 = periode sekarang, -1 = sebelumnya, 1 = berikutnya. */
-function getRange(period: Period, offset: number, now: Date) {
-  if (period === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-    const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 1);
-    return { start, end, label: `${MONTH_FULL[start.getMonth()]} ${start.getFullYear()}` };
-  }
-
-  if (period === 'week') {
-    const base = new Date(now);
-    base.setDate(base.getDate() + offset * 7);
-    const { start, end } = getWeekRange(base);
-    return { start, end, label: weekRangeLabel(start, end) };
-  }
-
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset + 1);
-  return {
-    start,
-    end,
-    label: `${DAY_FULL[start.getDay()]}, ${start.getDate()} ${MONTH_FULL[start.getMonth()]} ${start.getFullYear()}`,
-  };
-}
-
 /** Waktu mulai sesi dalam milidetik. */
 function startMs(session: any): number | null {
   return getSessionSchedule(session)?.start.getTime() ?? sessionMs(session);
@@ -71,7 +45,7 @@ export default function AslabJadwalScreen() {
   const { profile } = useAuth();
   const { labs } = useLabs();
   const { rows: sessions, loading, error } = useAslabCourseData(profile?.uid, 'sessions');
-  const [period, setPeriod] = useState<Period>('week');
+  const [period, setPeriod] = useState<CalendarPeriod>('week');
   const [offset, setOffset] = useState(0);
   const [now, setNow] = useState(() => new Date());
 
@@ -81,11 +55,11 @@ export default function AslabJadwalScreen() {
     return () => clearInterval(timer);
   }, []);
 
-  const range = getRange(period, offset, now);
+  const range = getWibPeriodRange(period, offset, now.getTime());
   const visible = (sessions as LabScheduleSession[])
     .filter((s) => {
       const ms = startMs(s);
-      return ms !== null && ms >= range.start.getTime() && ms < range.end.getTime();
+      return ms !== null && ms >= range.start && ms < range.end;
     })
     .map((s) => ({ ...s, effectiveStatus: getSessionStatus(s, now) }))
     .sort((a, b) => (startMs(a) ?? 0) - (startMs(b) ?? 0));
