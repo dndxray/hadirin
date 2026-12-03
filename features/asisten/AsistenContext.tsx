@@ -108,7 +108,7 @@ const AsistenContext = createContext<AsistenContextValue | undefined>(undefined)
 
 export function AsistenProvider({ children }: { children: ReactNode }) {
   const { profile, loading: authLoading } = useAuth();
-  const isAsisten = profile?.role === 'asisten';
+  const isAsisten = profile?.role === 'asisten' || profile?.role === 'asprak';
 
   const [state, dispatch] = useReducer(asistenReducer, { sessions: [] });
   const [loading, setLoading] = useState(true);
@@ -162,7 +162,7 @@ export function AsistenProvider({ children }: { children: ReactNode }) {
   };
 
   const createSession = async (input: SessionInput): Promise<string> => {
-    const newId = await createSessionService(input, assistant.name);
+    const newId = await createSessionService(input);
     const created: Session = {
       id: newId,
       courseName: input.courseName,

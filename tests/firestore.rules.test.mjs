@@ -4,10 +4,17 @@ import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, serverT
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, test } from 'node:test';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { deleteEmptyLab, expireScheduledSessions, movePlacement, openScheduledSession, savePlacements, saveScheduledSessions } from '../backend/src/lab-operations.mjs';
+import { startAttendanceWorker } from '../backend/src/attendance-processor.mjs';
+import { lookupPlacementAccounts, readAslabBillAttempts, readRelatedProfiles } from '../backend/src/user-directory.mjs';
 import { loadTypescript } from './helpers/load-typescript.mjs';
 firestore.setLogLevel('silent'); // Permission-denied cases are asserted, not application failures.
 
 let env;
+let admin;
+let adminApp;
 const MIN = 60000;
 const HOUR = 60 * MIN;
 const session = { courseName: 'PPK', className: 'A', dateLabel: '12 November 2026', timeRange: '13.00–15.00 WIB', room: 'Lab', assistantName: 'Fadhil' };
@@ -39,7 +46,7 @@ const openPayload = (extra = {}) => ({
   participantSnapshots: [{ uid: 'caesar', name: 'Caesar', nim: '1' }, { uid: 'other', name: 'Other', nim: '2' }],
   openedAt: serverTimestamp(), openedByUid: 'assistant',
   attendanceRadiusMeters: lab.radiusMeters, graceMinutes: lab.graceMinutes,
-  labSnapshot: { id: 'lab-a', courseId: 'ppk', name: lab.name, latitude: lab.latitude, longitude: lab.longitude, radiusMeters: lab.radiusMeters, graceMinutes: lab.graceMinutes },
+  labSnapshot: { id: 'lab-a', ...lab, locationLabel: '' },
   updatedAt: serverTimestamp(), ...extra,
 });
 const closePayload = (uid = 'assistant') => ({ status: 'closed', closedAt: serverTimestamp(), closedByUid: uid, updatedAt: serverTimestamp() });
@@ -48,7 +55,11 @@ function service(store, uid = 'caesar', source = 'src/services/practitioner-serv
   return loadTypescript(source, { '@/lib/firebase': { db: store, auth: { currentUser: { uid } } }, 'firebase/firestore': firestore });
 }
 before(async () => {
-  env = await initializeTestEnvironment({ projectId: 'demo-hadirin', firestore: { host: '127.0.0.1', port: 8085, rules: readFileSync('firestore.rules', 'utf8') } });
+  const rulesPath = process.env.HADIRIN_RULES_TEST_FILE ?? 'firestore.rules';
+  env = await initializeTestEnvironment({ projectId: 'demo-hadirin', firestore: { host: '127.0.0.1', port: 8085, rules: readFileSync(rulesPath, 'utf8') } });
+  process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8085';
+  adminApp = initializeApp({ projectId: 'demo-hadirin' }, 'hadirin-operations-test');
+  admin = getAdminFirestore(adminApp);
 });
 beforeEach(async () => {
   await env.clearFirestore();
@@ -56,6 +67,8 @@ beforeEach(async () => {
     const store = context.firestore();
     await setDoc(doc(store, 'labs', 'lab-a'), lab);
     await setDoc(doc(store, 'labs', 'lab-b'), { ...lab, name: 'Lab Lain' });
+    await setDoc(doc(store, 'courses', 'ppk'), { name: 'PPK' });
+    await setDoc(doc(store, 'classes', 'a'), { courseId: 'ppk', name: 'Kelas A' });
     await Promise.all(['caesar', 'other', 'outsider'].map((uid) => setDoc(doc(store, 'users', uid), { role: 'praktikan' })));
     await Promise.all(['assistant', 'moved-asprak'].map((uid) => setDoc(doc(store, 'users', uid), { role: 'asisten', approvalStatus: 'approved' })));
     await setDoc(doc(store, 'users', 'aslab-ppk'), { role: 'aslab' });
@@ -73,7 +86,7 @@ beforeEach(async () => {
     await setDoc(doc(store, 'sessions', 'expired-open'), sessionDoc('open', -2 * HOUR, -10 * MIN));
   });
 });
-after(async () => { await env?.cleanup(); });
+after(async () => { await env?.cleanup(); if (adminApp) await deleteApp(adminApp); });
 
 const enrollment = (uid = 'assistant') => service(db(uid), uid, 'src/services/enrollment-service.ts');
 
@@ -102,6 +115,52 @@ test('SRS-28: rules menolak presensi tanpa lokasi dan menghitung radius sendiri'
   }
   await assertSucceeds(setDoc(ref, attendance()));
 });
+
+test('presensi menerima lab seed dengan ID yang sama, waktu dan evaluasi tetap dikendalikan server', async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'labs', 'lab-a'), { ...lab, id: 'lab-a' });
+  });
+  const ref = doc(db(), 'attendance', 'open_caesar');
+  await assertFails(setDoc(ref, { ...attendance(), timeliness: 'on_time' }));
+  await assertFails(setDoc(ref, { ...attendance(), evaluationPending: false }));
+  await assertSucceeds(setDoc(ref, attendance()));
+});
+
+test('presensi yang ditulis ketika backend mati diproses satu kali setelah worker aktif', async () => {
+  await assertSucceeds(setDoc(doc(db(), 'attendance', 'open_caesar'), { ...attendance(), evaluationPending: true }));
+  const ref = admin.doc('attendance/open_caesar');
+  assert.equal((await ref.get()).get('evaluationPending'), true);
+  const errors = [];
+  const stop = startAttendanceWorker(admin, { intervalMs: 30, logger: { warn: (...args) => errors.push(args) } });
+  try {
+    for (let attempt = 0; attempt < 60 && (await ref.get()).get('evaluationPending'); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.equal((await ref.get()).get('timeliness'), 'late');
+    assert.equal((await ref.get()).get('evaluationPending'), false);
+    assert.equal((await admin.collection('fineBills').get()).size, 1);
+    assert.equal((await admin.collection('notificationEvents').get()).size, 1);
+    assert.deepEqual(errors, []);
+  } finally { stop(); }
+});
+
+test('pusat radius tidak berpindah ketika lab diubah setelah sesi dibuka', async () => {
+  await addFixtureRoster();
+  await openScheduledSession(admin, 'assistant', 'ready');
+  await assertSucceeds(updateDoc(doc(db('aslab-ppk'), 'labs', 'lab-a'), { latitude: -7.08 }));
+  const ref = doc(db(), 'attendance', 'ready_caesar');
+  await assertFails(setDoc(ref, {
+    ...attendance('caesar', 'ready'),
+    location: { ...attendance().location, point: new firestore.GeoPoint(-7.08, lab.longitude) },
+  }));
+  await assertSucceeds(setDoc(ref, attendance('caesar', 'ready')));
+});
+
+async function addFixtureRoster() {
+  await Promise.all(['caesar', 'other'].map((uid) => admin.doc(`labAssignments/ppk_praktikan_${uid}`).set({
+    uid, role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-a',
+  })));
+}
 
 test('SRS-60: waktu server membatasi presensi dan sesi legacy ditolak aman', async () => {
   await env.withSecurityRulesDisabled(async (context) => {
@@ -221,7 +280,7 @@ test('sesi lama tanpa participantIds tidak muncul, query peserta tetap sah', asy
     await setDoc(doc(context.firestore(), 'sessions', 'legacy'), { ...session, status: 'open' });
   });
   const own = await assertSucceeds(getDocs(query(collection(db(), 'sessions'), where('participantIds', 'array-contains', 'caesar'))));
-  assert.equal(own.size, 3);
+  assert.deepEqual(own.docs.map((item) => item.id).sort(), ['closed', 'expired-open', 'open', 'upcoming']);
   assert.equal(own.docs.some((item) => item.id === 'legacy'), false);
   const empty = await assertSucceeds(getDocs(query(collection(db('outsider'), 'sessions'), where('participantIds', 'array-contains', 'outsider'))));
   assert.equal(empty.size, 0);
@@ -339,9 +398,9 @@ test('keputusan izin menolak decidedByUid palsu dan key di luar daftar', async (
 
 // ---------- SRS-55: operasional sesi Asprak ----------
 
-test('SRS-55: Asprak membuat sesi hanya di lab penempatan, upcoming, tanpa peserta', async () => {
+test('SRS-55: pembuatan sesi langsung ditolak agar validasi backend berlaku', async () => {
   const store = db('assistant');
-  await assertSucceeds(setDoc(doc(store, 'sessions', 'session_new'), newSession()));
+  await assertFails(setDoc(doc(store, 'sessions', 'session_new'), newSession()));
   // Praktikan dilarang membuat sesi
   await assertFails(setDoc(doc(db('caesar'), 'sessions', 'illegal'), newSession({ assistantId: 'caesar' })));
   // Peserta tidak boleh diisi saat dibuat
@@ -359,10 +418,9 @@ test('SRS-55: Asprak membuat sesi hanya di lab penempatan, upcoming, tanpa peser
   await assertFails(setDoc(doc(db('moved-asprak'), 'sessions', 'no-placement'), newSession({ assistantId: 'moved-asprak' })));
 });
 
-test('SRS-55: Asprak mengubah jadwal hanya pada sesi upcoming miliknya', async () => {
+test('SRS-55: perubahan jadwal langsung ditolak meski Asprak adalah pemilik', async () => {
   const edit = (extra = {}) => ({ room: 'Lab Multimedia', updatedAt: serverTimestamp(), updatedByUid: 'assistant', ...extra });
-  await assertSucceeds(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit()));
-  assert.equal((await getDoc(doc(db('assistant'), 'sessions', 'upcoming'))).data().room, 'Lab Multimedia');
+  await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit()));
   // Sesi yang sudah dibuka atau ditutup tidak bisa diubah
   await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'open'), edit()));
   await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'closed'), edit()));
@@ -378,12 +436,115 @@ test('SRS-55: Asprak mengubah jadwal hanya pada sesi upcoming miliknya', async (
   await assertFails(updateDoc(doc(db('assistant'), 'sessions', 'upcoming'), edit({ labId: 'lab-b' })));
 });
 
+const futureSession = (startHour, endHour, extra = {}) => ({
+  courseId: 'ppk', classId: 'a', labId: 'lab-a', startMs: Date.UTC(2026, 0, 5, startHour),
+  endMs: Date.UTC(2026, 0, 5, endHour), ...extra,
+});
+const scheduleClock = { now: () => Date.UTC(2026, 0, 4) };
+
+test('jadwal bersamaan, perubahan jadwal, dan sesi berulang menolak bentrok secara atomik', async () => {
+  await admin.doc('labAssignments/ppk_asprak_moved-asprak').set({ uid: 'moved-asprak', role: 'asprak', courseId: 'ppk', labId: 'lab-a' });
+  const a = { input: [futureSession(2, 4)], requestId: 'request-a' };
+  const b = { input: [futureSession(3, 5)], requestId: 'request-b' };
+  const outcomes = await Promise.allSettled([
+    saveScheduledSessions(admin, 'assistant', a, scheduleClock),
+    saveScheduledSessions(admin, 'moved-asprak', b, scheduleClock),
+  ]);
+  assert.equal(outcomes.filter((item) => item.status === 'fulfilled').length, 1);
+  assert.match(outcomes.find((item) => item.status === 'rejected').reason.message, /bentrok/);
+  const winner = outcomes[0].status === 'fulfilled' ? { owner: 'assistant', input: a, end: 4 }
+    : { owner: 'moved-asprak', input: b, end: 5 };
+  const original = await saveScheduledSessions(admin, winner.owner, winner.input, scheduleClock);
+  const adjacent = await saveScheduledSessions(admin, 'assistant', { input: [futureSession(winner.end, 6)], requestId: 'next' }, scheduleClock);
+  await assert.rejects(saveScheduledSessions(admin, 'assistant', {
+    input: [futureSession(3, 4)], sessionId: adjacent.ids[0],
+  }, scheduleClock), /bentrok/);
+  const count = (await admin.collection('sessions').get()).size;
+  await assert.rejects(saveScheduledSessions(admin, 'assistant', {
+    input: [futureSession(8, 9), futureSession(3, 4)], requestId: 'series',
+  }, scheduleClock), /bentrok/);
+  assert.equal((await admin.collection('sessions').get()).size, count);
+  assert.equal((await admin.doc(`sessions/${original.ids[0]}`).get()).data().participantIds.length, 0);
+  assert.equal((await admin.doc(`sessions/${adjacent.ids[0]}`).get()).data().scheduledStartAt.toMillis(), futureSession(winner.end, 6).startMs);
+  await saveScheduledSessions(admin, 'assistant', {
+    input: [futureSession(8, 9)], sessionId: adjacent.ids[0],
+  }, scheduleClock);
+  const activity = await admin.collection('notificationActivity').get();
+  assert.equal(activity.size, 1);
+  assert.equal(activity.docs[0].get('published'), false);
+  await assert.rejects(saveScheduledSessions(admin, 'outsider', a, scheduleClock), /belum disetujui/);
+});
+
+test('backend menutup sesi yang waktu akhirnya lewat saat aplikasi tidak dibuka', async () => {
+  assert.equal(await expireScheduledSessions(admin), 1);
+  assert.equal((await admin.doc('sessions/expired-open').get()).get('status'), 'closed');
+  assert.equal((await admin.doc('sessions/open').get()).get('status'), 'open');
+  assert.equal(await expireScheduledSessions(admin), 0);
+});
+
+test('impor penempatan idempoten, konflik diarahkan ke pindah, dan lab berujukan tetap utuh', async () => {
+  const item = { uid: 'caesar', role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-a' };
+  assert.deepEqual(await savePlacements(admin, 'aslab-ppk', [item]), { saved: 1, skipped: 0, errors: [] });
+  assert.deepEqual(await savePlacements(admin, 'aslab-ppk', [item]), { saved: 0, skipped: 1, errors: [] });
+  const mixed = await savePlacements(admin, 'aslab-ppk', [{ ...item, labId: 'lab-b' }, { ...item, uid: 'other' }]);
+  assert.equal(mixed.saved, 1);
+  assert.match(mixed.errors[0].message, /menu pindah/);
+  await assert.rejects(deleteEmptyLab(admin, 'aslab-other', 'lab-b'), /luar cakupan/);
+  await assert.rejects(deleteEmptyLab(admin, 'aslab-ppk', 'lab-a'), /masih dirujuk/);
+  await movePlacement(admin, 'aslab-ppk', { assignmentId: 'ppk_praktikan_caesar', toLabId: 'lab-b' });
+  assert.equal((await admin.doc('labAssignments/ppk_praktikan_caesar').get()).data().labId, 'lab-b');
+  assert.equal((await admin.collection('assignmentMoves').get()).size, 1);
+  await assert.rejects(deleteEmptyLab(admin, 'aslab-ppk', 'lab-b'), /masih dirujuk/);
+  await admin.doc('labs/lab-empty').set({ ...lab, name: 'Lab kosong' });
+  await assertFails(deleteDoc(doc(db('aslab-ppk'), 'labs', 'lab-empty')));
+  await deleteEmptyLab(admin, 'aslab-ppk', 'lab-empty');
+  assert.equal((await admin.doc('labs/lab-empty').get()).exists, false);
+});
+
+test('penghapusan lab bersamaan dengan penempatan tidak meninggalkan rujukan yatim', async () => {
+  await admin.doc('labs/lab-race').set({ ...lab, name: 'Lab race' });
+  await Promise.allSettled([
+    deleteEmptyLab(admin, 'aslab-ppk', 'lab-race'),
+    savePlacements(admin, 'aslab-ppk', [{ uid: 'caesar', role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-race' }]),
+  ]);
+  const labExists = (await admin.doc('labs/lab-race').get()).exists;
+  const placement = (await admin.doc('labAssignments/ppk_praktikan_caesar').get()).data();
+  assert.equal(labExists, placement?.labId === 'lab-race');
+});
+
+test('profil dan riwayat pembayaran hanya mengungkap data sesuai role dan scope', async () => {
+  await addFixtureRoster();
+  await admin.doc('users/caesar').update({ name: 'Praktikan Uji', nim: '20261203', fcmTokens: ['private-testing-token'] });
+  await assertFails(getDoc(doc(db('assistant'), 'users', 'caesar')));
+  await assertFails(getDocs(collection(db('aslab-ppk'), 'users')));
+  const lookup = await lookupPlacementAccounts(admin, 'aslab-ppk', { courseId: 'ppk', role: 'praktikan', identifiers: ['20261203'] });
+  assert.deepEqual(lookup.profiles.map((user) => user.uid), ['caesar']);
+  assert.equal('fcmTokens' in lookup.profiles[0], false);
+  await assert.rejects(lookupPlacementAccounts(admin, 'aslab-other', { courseId: 'ppk', role: 'praktikan', identifiers: ['20261203'] }), /luar cakupan/);
+  const roster = await readRelatedProfiles(admin, 'assistant', { courseId: 'ppk', uids: ['caesar', 'outsider'] });
+  assert.deepEqual(roster.profiles.map((user) => user.uid), ['caesar']);
+  assert.equal('email' in roster.profiles[0], false);
+  await assertFails(setDoc(doc(db('new-account'), 'users', 'new-account'), { role: 'praktikan', roles: ['praktikan', 'asprak'], approvalStatus: 'approved' }));
+  await assertFails(setDoc(doc(db('new-asprak'), 'users', 'new-asprak'), { role: 'asisten', roles: ['asisten'], approvalStatus: 'approved' }));
+  await assertSucceeds(setDoc(doc(db('new-asprak'), 'users', 'new-asprak'), { role: 'asisten', roles: ['asisten'], approvalStatus: 'pending' }));
+
+  await admin.doc('fineBills/test_bill').set({ courseId: 'ppk', practitionerId: 'caesar' });
+  await admin.doc('paymentAttempts/test_attempt').set({ billId: 'test_bill', practitionerId: 'caesar', orderId: 'test_attempt', snapToken: 'private-snap-token', status: 'pending' });
+  assert.equal((await assertSucceeds(getDocs(query(collection(db(), 'paymentAttempts'), where('practitionerId', '==', 'caesar'))))).size, 1);
+  await assertFails(getDoc(doc(db('other'), 'paymentAttempts', 'test_attempt')));
+  await assertFails(getDocs(collection(db('aslab-ppk'), 'paymentAttempts')));
+  assert.equal('snapToken' in (await readAslabBillAttempts(admin, 'aslab-ppk', 'test_bill')).attempts[0], false);
+  await assert.rejects(readAslabBillAttempts(admin, 'aslab-other', 'test_bill'), /luar cakupan/);
+});
+
 test('SRS-55: sesi hanya dapat dihapus Asprak penanggung jawab selama upcoming', async () => {
   await assertFails(deleteDoc(doc(db('caesar'), 'sessions', 'upcoming')));
   await assertFails(deleteDoc(doc(db('moved-asprak'), 'sessions', 'upcoming')));
   await assertFails(deleteDoc(doc(db('assistant'), 'sessions', 'open')));
   await assertSucceeds(deleteDoc(doc(db('assistant'), 'sessions', 'upcoming')));
-  assert.equal((await getDoc(doc(db('assistant'), 'sessions', 'upcoming'))).exists(), false);
+  await env.withSecurityRulesDisabled(async (context) => {
+    assert.equal((await getDoc(doc(context.firestore(), 'sessions', 'upcoming'))).exists(), false);
+  });
 });
 
 test('SRS-55: buka sesi menyalin radius/grace dari lab dan hanya pada jam terjadwal', async () => {
@@ -395,14 +556,18 @@ test('SRS-55: buka sesi menyalin radius/grace dari lab dan hanya pada jam terjad
   await assertFails(updateDoc(ref(), openPayload({ attendanceRadiusMeters: 500 })));
   await assertFails(updateDoc(ref(), openPayload({ graceMinutes: 120 })));
   await assertFails(updateDoc(ref(), openPayload({ qrToken: 'abcdefghij0123456789' })));
+  await assertFails(updateDoc(ref(), openPayload({ labSnapshot: { ...openPayload().labSnapshot, latitude: -7.08 } })));
   await assertFails(updateDoc(ref(), openPayload({ participantSnapshots: [] })));
   await assertFails(updateDoc(ref(), openPayload({ openedByUid: 'moved-asprak' })));
   // Sebelum jam mulai (sesi "upcoming" mulai +1 jam) ditolak
   await assertFails(updateDoc(ref('assistant', 'upcoming'), openPayload()));
   // Setelah jam selesai (sesi "closed" sudah lewat) ditolak
   await assertFails(updateDoc(ref('assistant', 'closed'), openPayload()));
-  // Pada jam terjadwal dan oleh penanggung jawab yang ditempatkan: sah
-  await assertSucceeds(updateDoc(ref(), openPayload()));
+  await assertFails(updateDoc(ref(), openPayload()));
+  await addFixtureRoster();
+  await assert.rejects(openScheduledSession(admin, 'moved-asprak', 'ready'), /dikelola Asprak lain/);
+  await assert.rejects(openScheduledSession(admin, 'assistant', 'upcoming'), /jam terjadwal/);
+  await openScheduledSession(admin, 'assistant', 'ready');
   const opened = (await getDoc(ref())).data();
   assert.equal(opened.status, 'open');
   assert.equal(opened.attendanceRadiusMeters, lab.radiusMeters);

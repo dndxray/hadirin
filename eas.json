@@ -4,34 +4,33 @@
     "appVersionSource": "remote"
   },
   "build": {
-    "development": {
-      "developmentClient": true,
-      "distribution": "internal",
+    "firebase-sprint4": {
       "env": {
-        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyDaqKo3pG6zxPcABUlL_PNsl1kB3U68-hQ",
-        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "hadirin-f6a98.firebaseapp.com",
-        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "hadirin-f6a98",
-        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "hadirin-f6a98.firebasestorage.app",
-        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "111689895720",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:111689895720:web:aa5b563f3477ff6ac98a1d"
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyBGR35qj37R1TlluBzWn-oncwyjK03K_Uc",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "hadirin-sprint4.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "hadirin-sprint4",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "hadirin-sprint4.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "983257359565",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:983257359565:web:40a8462842cdfe5d5e7584"
       }
     },
+    "development": {
+      "extends": "firebase-sprint4",
+      "environment": "development",
+      "developmentClient": true,
+      "distribution": "internal"
+    },
     "preview": {
+      "extends": "firebase-sprint4",
       "environment": "preview",
       "distribution": "internal",
       "android": {
         "buildType": "apk"
-      },
-      "env": {
-        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyDaqKo3pG6zxPcABUlL_PNsl1kB3U68-hQ",
-        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "hadirin-f6a98.firebaseapp.com",
-        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "hadirin-f6a98",
-        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "hadirin-f6a98.firebasestorage.app",
-        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "111689895720",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:111689895720:web:aa5b563f3477ff6ac98a1d"
       }
     },
     "production": {
+      "extends": "firebase-sprint4",
+      "environment": "production",
       "autoIncrement": true
     }
   },

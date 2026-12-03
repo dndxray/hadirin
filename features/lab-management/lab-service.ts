@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -13,6 +14,11 @@ import {
 } from 'firebase/firestore';
 
 import { db } from '@/lib/firebase';
+import {
+  backendRequiredError,
+  callBackendJson,
+  isBackendUnavailableError,
+} from '@/services/backend-client';
 import type { Lab } from '@/types/lab'; // Ubah import ke file tipe yang baru
 import { readLab } from '@/utils/attendance-location';
 
@@ -65,29 +71,31 @@ export async function updateLab(id: string, input: LabInput): Promise<void> {
   await updateDoc(doc(db, 'labs', id), toPayload(input));
 }
 
-// PROTEKSI HAPUS LAB (SRS-39)
-export async function isLabInUse(id: string): Promise<boolean> {
-  // 1. Cek apakah lab dipakai di sesi (sessions)
-  const sessionSnap = await getDocs(
-    query(collection(db, 'sessions'), where('labId', '==', id), limit(1)),
-  );
-  if (!sessionSnap.empty) return true;
-
-  // 2. Cek apakah lab dipakai di penempatan (labAssignments)
-  const assignmentSnap = await getDocs(
-    query(collection(db, 'labAssignments'), where('labId', '==', id), limit(1)),
-  );
-  if (!assignmentSnap.empty) return true;
-
-  return false;
-}
-
 export async function deleteLab(id: string): Promise<void> {
-  const inUse = await isLabInUse(id);
-  if (inUse) {
-    throw new Error(
-      'Lab tidak bisa dihapus karena masih digunakan di jadwal sesi atau penempatan praktikan/asprak. Pindahkan atau hapus data terkait terlebih dahulu.'
-    );
+  try {
+    await callBackendJson('/api/labs/delete', { method: 'POST', body: { labId: id } });
+  } catch (error) {
+    if (!isBackendUnavailableError(error)) throw error;
+    try {
+      const labRef = doc(db, 'labs', id);
+      const labSnap = await getDoc(labRef);
+      if (!labSnap.exists()) return;
+      const courseId = String(labSnap.data().courseId ?? '');
+      if (courseId) {
+        const [sessSnap, assignSnap] = await Promise.all([
+          getDocs(query(collection(db, 'sessions'), where('courseId', '==', courseId), where('labId', '==', id), limit(1))),
+          getDocs(query(collection(db, 'labAssignments'), where('courseId', '==', courseId), where('labId', '==', id), limit(1))),
+        ]);
+        if (!sessSnap.empty || !assignSnap.empty) {
+          throw new Error('Laboratorium masih dirujuk oleh sesi atau penempatan.');
+        }
+      }
+      await deleteDoc(labRef);
+    } catch (fbError) {
+      if ((fbError as { code?: string })?.code === 'permission-denied') {
+        throw backendRequiredError('menghapus laboratorium');
+      }
+      throw fbError;
+    }
   }
-  await deleteDoc(doc(db, 'labs', id));
 }

@@ -154,7 +154,7 @@ export default function SessionDetailScreen() {
     }
   };
 
-  const handleUpdateSession = async (input: SessionInput) => {
+  const handleUpdateSession = async ([input]: SessionInput[]) => {
     if (!session) return;
     await updateSession(session.id, input);
   };

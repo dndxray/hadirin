@@ -18,7 +18,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const roleOptions: { value: Role; label: string; icon: 'school-outline' | 'clipboard-outline' }[] = [
   { value: 'praktikan', label: 'Praktikan', icon: 'school-outline' },
-  { value: 'asisten', label: 'Asisten', icon: 'clipboard-outline' },
+  { value: 'asprak', label: 'Asisten', icon: 'clipboard-outline' },
 ];
 
 export default function DaftarScreen() {
@@ -51,7 +51,7 @@ export default function DaftarScreen() {
         role === 'praktikan' ? nim : undefined,
       );
 
-      router.replace(created.role === 'asisten' && created.approvalStatus === 'pending' ? '/pending' : '/home');
+      router.replace((created.role === 'asprak' || created.role === 'asisten') && created.approvalStatus === 'pending' ? '/pending' : '/home');
     } catch (e) {
       setError(e instanceof Error && !('code' in e) ? e.message : authErrorMessage(e));
     } finally {

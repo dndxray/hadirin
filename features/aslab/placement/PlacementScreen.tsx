@@ -14,6 +14,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AuthError, authColors } from '@/components/auth-ui';
+import { useAuth } from '@/context/auth-context';
+import { useAslabScopes } from '@/hooks/use-aslab-scopes';
 import { useLabAssignments } from '@/hooks/use-lab-assignments';
 import { downloadCsvTemplate } from '@/services/csv-template-service';
 import {
@@ -42,9 +44,11 @@ import { PlacementPreview } from './PlacementPreview';
 
 export function PlacementScreen() {
   const insets = useSafeAreaInsets();
+  const { profile } = useAuth();
+  const scopes = useAslabScopes(profile?.uid);
   const { labs } = useLabs();
-  const [requestedCourseId, setCourseId] = useState('web');
-  const courseId = requestedCourseId || labs[0]?.courseId || '';
+  const [requestedCourseId, setCourseId] = useState('');
+  const courseId = requestedCourseId || scopes.courseIds[0] || labs[0]?.courseId || '';
   const [role, setRole] = useState<PlacementRole>('praktikan');
   const [requestedLabId, setSelectedLabId] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -163,7 +167,7 @@ export function PlacementScreen() {
       }
 
       const parsed = parsePlacementCsv(content, role);
-      const lookup = await loadUserLookupDirectory();
+      const lookup = await loadUserLookupDirectory(courseId, role, parsed.map((row) => row.identifier));
 
       setRawCsvRows(parsed);
       setDirectory(lookup);
@@ -175,13 +179,29 @@ export function PlacementScreen() {
     }
   }
 
-  function handleEditPreviewRow(rowNumber: number, nextIdentifier: string) {
+  async function handleEditPreviewRow(rowNumber: number, nextIdentifier: string) {
     setRawCsvRows((prev) =>
       prev.map((r) =>
         r.rowNumber === rowNumber
-          ? { ...r, identifier: nextIdentifier.trim(), edited: true }
+          ? { ...r, identifier: nextIdentifier.trim(), edited: true, skipped: false }
           : r,
       ),
+    );
+    setImportError(null);
+    try {
+      const lookup = await loadUserLookupDirectory(courseId, role, [nextIdentifier]);
+      setDirectory((current) => current ? {
+        byNim: new Map([...current.byNim, ...lookup.byNim]),
+        byEmail: new Map([...current.byEmail, ...lookup.byEmail]),
+      } : lookup);
+    } catch (error) {
+      setImportError(firebaseErrorMessage(error));
+    }
+  }
+
+  function handleToggleSkipRow(rowNumber: number) {
+    setRawCsvRows((prev) =>
+      prev.map((r) => (r.rowNumber === rowNumber ? { ...r, skipped: !r.skipped } : r)),
     );
   }
 
@@ -194,7 +214,7 @@ export function PlacementScreen() {
     setImporting(true);
     setImportError(null);
     try {
-      await saveLabAssignments(
+      const result = await saveLabAssignments(
         savable.map((r) => ({
           uid: r.uid!,
           role,
@@ -203,6 +223,11 @@ export function PlacementScreen() {
           labId: selectedLabId,
         })),
       );
+      if (result.errors.length) {
+        const rows = result.errors.map(({ index, message }) => `Baris ${savable[index].rowNumber}. ${message}`);
+        setImportError(`${result.saved} tersimpan, ${result.skipped} sudah sesuai, ${rows.length} gagal. ${rows.join(' ')}`);
+        return;
+      }
       setPreviewOpen(false);
       setRawCsvRows([]);
     } catch (e) {
@@ -344,9 +369,13 @@ export function PlacementScreen() {
           ) : visibleAssignments.length === 0 ? (
             <View style={styles.emptyCard}>
               <Ionicons name="people-outline" size={28} color={authColors.muted} />
-              <Text style={styles.emptyTitle}>Belum ada penempatan</Text>
+              <Text style={styles.emptyTitle}>
+                {courseId ? 'Belum ada penempatan' : 'Pilih mata kuliah'}
+              </Text>
               <Text style={styles.mutedText}>
-                Gunakan tombol Tambah atau Impor CSV untuk menempatkan {role}.
+                {courseId
+                  ? `Gunakan tombol Tambah atau Impor CSV untuk menempatkan ${role}.`
+                  : 'Pilih mata kuliah di atas untuk melihat daftar penempatan.'}
               </Text>
             </View>
           ) : (
@@ -434,6 +463,7 @@ export function PlacementScreen() {
         submitting={importing}
         error={importError}
         onEditIdentifier={handleEditPreviewRow}
+        onToggleSkip={handleToggleSkipRow}
         onConfirmSave={handleConfirmImport}
         onClose={() => setPreviewOpen(false)}
       />

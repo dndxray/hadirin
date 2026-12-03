@@ -1,13 +1,30 @@
 export const DEFAULT_FINE_AMOUNT_IDR = 10_000;
+const wibOffsetMs = 7 * 3_600_000;
+const months = ['januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember'];
 
 function parseTimeRange(range) {
   if (typeof range !== 'string') return null;
-  const match = /^\s*([01]?\d|2[0-3]):([0-5]\d)\s*[–-]\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/.exec(range);
+  const match = /^\s*([01]?\d|2[0-3])[:.]([0-5]\d)\s*[–-]\s*([01]?\d|2[0-3])[:.]([0-5]\d)\s*(?:WIB)?\s*$/i.exec(range);
   if (!match) return null;
   return {
     start: `${match[1].padStart(2, '0')}:${match[2]}`,
     end: `${match[3].padStart(2, '0')}:${match[4]}`,
   };
+}
+
+export function resolveWibSessionTime(session, boundary) {
+  const range = parseTimeRange(session.timeRange);
+  const value = session[`${boundary}Time`] || range?.[boundary];
+  const clock = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(String(value ?? '').trim());
+  if (!clock) return null;
+  const label = /\b(\d{1,2})\s+([a-z]+)\s+(\d{4})\b/i.exec(String(session.dateLabel ?? ''));
+  const month = months.indexOf(label?.[2]?.toLowerCase());
+  const labelled = month < 0 ? null : Date.UTC(Number(label[3]), month, Number(label[1]));
+  const baseDate = toMillis(session.dateTimestamp) ?? toMillis(session.date);
+  const local = baseDate === null ? null : new Date(baseDate + wibOffsetMs);
+  const midnight = labelled !== null && new Date(labelled).getUTCDate() === Number(label[1]) ? labelled
+    : local && Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  return midnight === null ? null : midnight - wibOffsetMs + (Number(clock[1]) * 60 + Number(clock[2])) * 60_000;
 }
 
 /**
@@ -41,18 +58,7 @@ export function resolveScheduledStartMs(session) {
   const direct = toMillis(session.scheduledStartAt) ?? toMillis(session.opensAt);
   if (direct !== null) return direct;
 
-  const baseDateMs = toMillis(session.dateTimestamp) ?? toMillis(session.date);
-  const parsedRange = parseTimeRange(session.timeRange);
-  const startClock = session.startTime || parsedRange?.start;
-  if (baseDateMs !== null && typeof startClock === 'string') {
-    const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(startClock.trim());
-    if (match) {
-      const d = new Date(baseDateMs);
-      d.setHours(Number(match[1]), Number(match[2]), 0, 0);
-      return d.getTime();
-    }
-  }
-  return null;
+  return resolveWibSessionTime(session, 'start');
 }
 
 /**

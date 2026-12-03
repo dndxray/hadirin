@@ -293,7 +293,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
           title="Izin sudah diajukan"
           message="Presensi tidak dapat dicatat bersamaan dengan izin pada sesi yang sama. Periksa pengajuan di Riwayat."
           actionLabel="Lihat status izin"
-          onAction={() => router.push('/explore')}
+          onAction={() => router.push('/riwayat-izin')}
         />
       ) : null}
       {loading ? <StateView kind="loading" title="Memeriksa catatan akun" /> : null}

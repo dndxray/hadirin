@@ -103,8 +103,8 @@ export function PlacementFormModal({
     setError(null);
     setSubmitting(true);
     try {
-      const account = await resolvePlacementAccount(role, identifier);
-      await saveLabAssignments([
+      const account = await resolvePlacementAccount(courseId, role, identifier);
+      const result = await saveLabAssignments([
         {
           uid: account.uid,
           role,
@@ -113,6 +113,7 @@ export function PlacementFormModal({
           labId,
         },
       ]);
+      if (result.errors[0]) throw new Error(result.errors[0].message);
       onClose();
     } catch (e) {
       setError(

@@ -18,7 +18,11 @@ function location(options = {}) {
       return { remove: () => { removed = true; } };
     },
   };
-  return { api: loadTypescript('src/services/device-location.ts', { 'expo-location': sdk }), requested: () => requested, removed: () => removed };
+  const api = loadTypescript('src/services/device-location.ts', {
+    'expo-location': sdk,
+    'react-native': { Platform: { OS: 'android' } },
+  });
+  return { api, requested: () => requested, removed: () => removed };
 }
 test('lokasi aktual meneruskan timestamp, akurasi, dan flag mock dari perangkat', async () => {
   const { api, removed } = location();
@@ -50,4 +54,60 @@ test('keluar halaman membatalkan lokasi dan membersihkan subscription', async ()
   controller.abort();
   await assert.rejects(result, /dibatalkan/);
   assert.equal(removed(), true);
+});
+
+test('web membaca posisi terbaru dan membersihkan watch dengan ID dari browser', async (t) => {
+  const cleared = [];
+  t.mock.getter(globalThis, 'navigator', () => ({
+    geolocation: {
+      watchPosition(next, _onError, options) {
+        assert.deepEqual(options, { enableHighAccuracy: true, maximumAge: 0, timeout: 20_000 });
+        queueMicrotask(() => next({
+          coords: { latitude: -7.05, longitude: 110.44, accuracy: 5 }, timestamp: 123456,
+        }));
+        return 42;
+      },
+      clearWatch: id => cleared.push(id),
+    },
+  }));
+  const api = loadTypescript('src/services/device-location.ts', { 'react-native': { Platform: { OS: 'web' } } });
+  assert.deepEqual(await api.acquireDevicePosition(), { latitude: -7.05, longitude: 110.44, accuracy: 5, timestamp: 123456, mocked: false });
+  assert.deepEqual(cleared, [42]);
+});
+
+test('web meneruskan alasan dari browser dan membersihkan watch saat lokasi gagal', async (t) => {
+  const cleared = [];
+  let errorCode;
+  t.mock.getter(globalThis, 'navigator', () => ({
+    geolocation: {
+      watchPosition(_next, onError) {
+        queueMicrotask(() => onError({ code: errorCode, PERMISSION_DENIED: 1, TIMEOUT: 3 }));
+        return 42;
+      },
+      clearWatch: id => cleared.push(id),
+    },
+  }));
+  const api = loadTypescript('src/services/device-location.ts', { 'react-native': { Platform: { OS: 'web' } } });
+  for (const [code, expected] of [[1, 'denied'], [2, 'unavailable'], [3, 'timeout']]) {
+    errorCode = code;
+    await assert.rejects(api.acquireDevicePosition(), error => error.code === expected);
+  }
+  assert.deepEqual(cleared, [42, 42, 42]);
+});
+
+test('web melepas watch ketika pemeriksaan dibatalkan', async (t) => {
+  const cleared = [];
+  t.mock.getter(globalThis, 'navigator', () => ({
+    geolocation: {
+      watchPosition: () => 42,
+      clearWatch: id => cleared.push(id),
+    },
+  }));
+  const api = loadTypescript('src/services/device-location.ts', { 'react-native': { Platform: { OS: 'web' } } });
+  const controller = new AbortController();
+  const result = api.acquireDevicePosition(controller.signal);
+  controller.abort();
+  await assert.rejects(result, /dibatalkan/);
+  await assert.rejects(api.acquireDevicePosition(controller.signal), /dibatalkan/);
+  assert.deepEqual(cleared, [42]);
 });

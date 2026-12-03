@@ -1,13 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View, Pressable } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, Pressable } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { collection, doc, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 
 import { authColors } from '@/components/auth-ui';
 import { StateView } from '@/components/state-view';
 import { db } from '@/lib/firebase';
+import { callBackendJson } from '@/services/backend-client';
+import { formatDateTimeId } from '@/services/payment-service';
+import { readProfiles, type RelatedProfile } from '@/services/profile-directory';
+import type { PaymentAttempt } from '@/types/payment';
 
 function formatRupiah(n: number) {
   return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(n);
@@ -26,8 +30,11 @@ export default function KeuanganDetailScreen() {
   const billId = typeof params.billId === 'string' ? decodeURIComponent(params.billId) : '';
 
   const [bill, setBill] = useState<any>(null);
-  const [user, setUser] = useState<{ name: string; nim: string; email: string } | null>(null);
-  const [attempts, setAttempts] = useState<any[]>([]);
+  const [user, setUser] = useState<RelatedProfile | null>(null);
+  const [attempts, setAttempts] = useState<(Pick<PaymentAttempt, 'id' | 'orderId' | 'amountIdr' | 'status' | 'paymentType'> & { createdAtMs: number | null })[]>([]);
+  const [attemptsError, setAttemptsError] = useState<string | null>(null);
+  const [attemptsLoading, setAttemptsLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,33 +59,26 @@ export default function KeuanganDetailScreen() {
     return () => unsub();
   }, [billId]);
 
-  // Enrich user
   useEffect(() => {
-    if (!bill?.practitionerId) return;
-    const unsub = onSnapshot(doc(db, 'users', bill.practitionerId), (snap) => {
-      if (!snap.exists()) return;
-      const d = snap.data();
-      setUser({
-        name: String(d.name ?? 'Praktikan'),
-        nim: String(d.nim ?? '-'),
-        email: String(d.email ?? '-'),
-      });
-    });
-    return () => unsub();
-  }, [bill?.practitionerId]);
+    if (!billId) return;
+    let active = true;
+    void readProfiles({ billIds: [billId] }).then(([profile]) => {
+      if (active) setUser(profile ?? null);
+    }, () => { if (active) setUser(null); });
+    return () => { active = false; };
+  }, [billId]);
 
   // Attempts
   useEffect(() => {
     if (!billId) return;
-    const q = query(collection(db, 'paymentAttempts'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(q, (snap) => {
-      const data = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((a: any) => a.billId === billId);
-      setAttempts(data);
-    });
-    return () => unsub();
-  }, [billId]);
+    let active = true;
+    void callBackendJson<{ attempts: typeof attempts }>('/api/payments/aslab-attempts', {
+      method: 'POST', body: { billId },
+    }).then((result) => { if (active) setAttempts(result.attempts); }, (error) => {
+      if (active) setAttemptsError(error.message);
+    }).finally(() => { if (active) setAttemptsLoading(false); });
+    return () => { active = false; };
+  }, [billId, revision, bill?.activeOrderId, bill?.latestPaymentStatus]);
 
   return (
     <View style={styles.screen}>
@@ -110,7 +110,7 @@ export default function KeuanganDetailScreen() {
                       <Ionicons name="person" size={20} color={authColors.navy} />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.userName}>{user?.name ?? 'Memuat...'}</Text>
+                      <Text style={styles.userName}>{user?.name ?? 'Praktikan'}</Text>
                       <Text style={styles.userMeta}>{user?.nim ?? '-'} · {user?.email ?? '-'}</Text>
                     </View>
                     <View style={[styles.badge, bill.status === 'paid' ? { backgroundColor: '#DCFCE7' } : { backgroundColor: '#FEE2E2' }]}>
@@ -145,7 +145,13 @@ export default function KeuanganDetailScreen() {
                 {/* Riwayat Attempts */}
                 <View style={styles.historyBox}>
                   <Text style={styles.sectionTitle}>Riwayat Percobaan Pembayaran</Text>
-                  {attempts.length === 0 ? (
+                  {attemptsLoading ? (
+                    <StateView kind="loading" title="Memuat transaksi" />
+                  ) : attemptsError ? (
+                    <StateView kind="error" title="Transaksi belum bisa dimuat" message={attemptsError} actionLabel="Coba lagi" onAction={() => {
+                      setAttemptsLoading(true); setAttemptsError(null); setRevision((value) => value + 1);
+                    }} />
+                  ) : attempts.length === 0 ? (
                     <Text style={styles.emptyText}>Belum ada percobaan pembayaran.</Text>
                   ) : (
                     attempts.map((a) => (
@@ -161,7 +167,7 @@ export default function KeuanganDetailScreen() {
                           </Text>
                         </View>
                         <Text style={styles.attemptMeta}>
-                          {formatRupiah(a.amountIdr)} · {formatDateTime(a.verifiedAt ?? a.createdAt)}
+                          {formatRupiah(a.amountIdr)} · {formatDateTimeId(a.createdAtMs)}
                           {a.paymentType ? ` · ${a.paymentType.toUpperCase()}` : ''}
                         </Text>
                       </View>

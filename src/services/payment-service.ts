@@ -9,11 +9,11 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 
-import { auth, db } from '@/lib/firebase';
+import { db } from '@/lib/firebase';
+import { callBackendJson, getBackendBaseUrl } from '@/services/backend-client';
 import type { CheckoutResponse, FineBill, PaymentAttempt } from '@/types/payment';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 
-const DEFAULT_BACKEND_TIMEOUT_MS = 15_000;
 
 function toMillis(value: Timestamp | number | null | undefined): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -23,10 +23,7 @@ function toMillis(value: Timestamp | number | null | undefined): number | null {
   return null;
 }
 
-export function getBackendBaseUrl(): string {
-  const raw = process.env.EXPO_PUBLIC_BACKEND_URL?.trim() || '';
-  return raw.replace(/\/+$/, '');
-}
+export { getBackendBaseUrl } from '@/services/backend-client';
 
 export function formatRupiah(amountIdr: number): string {
   const safe = Number.isFinite(amountIdr) ? Math.round(amountIdr) : 0;
@@ -173,51 +170,6 @@ export function subscribeBillAttempts(
       onError(`Gagal memuat riwayat percobaan pembayaran. ${firebaseErrorMessage(error)}`);
     }
   );
-}
-
-async function callBackendJson<T>(
-  path: string,
-  options: { method: 'GET' | 'POST'; body?: unknown; timeoutMs?: number }
-): Promise<T> {
-  const baseUrl = getBackendBaseUrl();
-  if (!baseUrl) {
-    throw new Error('Alamat server pembayaran (EXPO_PUBLIC_BACKEND_URL) belum dikonfigurasi.');
-  }
-
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
-  }
-
-  const idToken = await user.getIdToken();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_BACKEND_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(`${baseUrl}${path}`, {
-      method: options.method,
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-      signal: controller.signal,
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data?.error || `Permintaan server gagal (HTTP ${response.status}).`);
-    }
-    return data as T;
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      throw new Error('Server pembayaran tidak merespons tepat waktu. Periksa koneksi lalu coba lagi.');
-    }
-    throw error instanceof Error ? error : new Error('Gagal menghubungi server pembayaran.');
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**

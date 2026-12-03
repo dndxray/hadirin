@@ -74,7 +74,7 @@ export async function recordParticipation(sessionId: string, reason?: string, ev
       const { position, method } = evidence;
       transaction.set(attendanceRef, {
         sessionId, practitionerId: uid, checkedInAt: serverTimestamp(), session: summary(session),
-        labId: lab.id, method,
+        labId: lab.id, method, evaluationPending: true,
         location: {
           point: new GeoPoint(position.latitude, position.longitude),
           accuracy: position.accuracy,

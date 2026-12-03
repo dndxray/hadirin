@@ -5,13 +5,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authColors } from '@/components/auth-ui';
 import { useAuth } from '@/context/auth-context';
+import { useAslabScopes } from '@/hooks/use-aslab-scopes';
 import { exportLabsToCsv } from '@/services/csv-template-service';
 import type { Lab } from '@/types/lab';
 import { firebaseErrorMessage } from '@/utils/firebase-error';
 import { AslabHeroHeader } from '../aslab/components/AslabHeroHeader';
 import { ConfirmModal } from '../asisten/components/ConfirmModal';
 
-import { createLab, deleteLab, isLabInUse, updateLab } from './lab-service';
+import { createLab, deleteLab, updateLab } from './lab-service';
 import type { LabInput } from './lab-validation';
 import { LabCsvImportModal } from './LabCsvImportModal';
 import { LabFormModal } from './LabFormModal';
@@ -30,7 +31,11 @@ export function LabManager({ showHeader = false, header }: LabManagerProps) {
   const { profile } = useAuth();
   const canManage = profile?.role === 'aslab';
 
-  const { labs, status, errorMessage, retry } = useLabs();
+  const scoped = useAslabScopes(canManage ? profile?.uid : undefined);
+  const { labs: allLabs, status: labsStatus, errorMessage: labsError, retry } = useLabs();
+  const labs = canManage ? allLabs.filter((lab) => scoped.courseIds.includes(lab.courseId)) : allLabs;
+  const status = scoped.error ? 'error' : scoped.loading ? 'loading' : labsStatus;
+  const errorMessage = scoped.error ?? labsError;
   const [formOpen, setFormOpen] = useState(false);
   const [csvOpen, setCsvOpen] = useState(false);
   const [editingLab, setEditingLab] = useState<Lab | null>(null);
@@ -79,13 +84,6 @@ export function LabManager({ showHeader = false, header }: LabManagerProps) {
 
     setDeletingId(lab.id);
     try {
-      if (await isLabInUse(lab.id)) {
-        setActionError({
-          title: 'Laboratorium tidak bisa dihapus',
-          text: `${lab.name} masih dipakai oleh sesi praktikum atau penempatan peserta. Bersihkan data terkait terlebih dahulu.`,
-        });
-        return;
-      }
       await deleteLab(lab.id);
     } catch (error) {
       setActionError({ title: 'Gagal menghapus laboratorium', text: firebaseErrorMessage(error) });

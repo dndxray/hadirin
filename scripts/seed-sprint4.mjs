@@ -84,8 +84,8 @@ async function seed() {
     }
     console.log('✅ Kelas A & B siap.');
 
-    for (const l of labs) {
-      await db.collection('labs').doc(l.id).set(l);
+    for (const { id, ...lab } of labs) {
+      await db.collection('labs').doc(id).set(lab);
     }
     console.log('✅ Lab siap.');
 

@@ -49,3 +49,6 @@ firestore-debug.log
 ui-debug.log
 .impeccable/
 service-account.json
+
+# personal study guides
+/belajar/

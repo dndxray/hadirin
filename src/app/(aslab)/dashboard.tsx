@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -15,8 +16,10 @@ import { authColors } from '@/components/auth-ui';
 import { HomeIllustration } from '@/components/home-illustration';
 import { useAuth } from '@/context/auth-context';
 import { useAslabCourseData } from '@/hooks/use-aslab-course-data';
+import { db } from '@/lib/firebase';
 import { useLabs } from '../../../features/lab-management/use-labs';
-import { todayLabel as formatTodayLabel, greeting } from '@/utils/home-format';
+import { greeting } from '@/utils/home-format';
+import { getSessionSchedule, getSessionStatus } from '@/utils/session-status';
 
 function QuickAction({ icon, label, onPress }: { icon: any; label: string; onPress: () => void }) {
   return (
@@ -34,11 +37,40 @@ export default function AslabDashboardScreen() {
   const { profile } = useAuth();
   const { labs } = useLabs();
   const { rows: assignments, courseIds, loading, error } = useAslabCourseData(profile?.uid, 'labAssignments');
+  const { rows: sessions, loading: sessionsLoading, error: sessionsError } = useAslabCourseData(profile?.uid, 'sessions');
   const [search, setSearch] = useState('');
-  const totalLabs = labs.filter((lab) => courseIds.includes(lab.courseId)).length;
+  const [courseId, setCourseId] = useState('');
+  const [catalogNames, setCatalogNames] = useState<Map<string, string>>(new Map());
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    return onSnapshot(collection(db, 'courses'), (snapshot) => {
+      setCatalogNames(new Map(snapshot.docs.map((item) => [item.id, String(item.data().name ?? item.id)])));
+    }, () => {});
+  }, []);
+  const inScope = (id: string) => courseIds.includes(id) && (!courseId || id === courseId);
+  const currentLabs = labs.filter((lab) => inScope(lab.courseId));
+  const totalLabs = currentLabs.length;
+  const labNames = new Map(currentLabs.map((lab) => [lab.id, lab.name]));
+  const courseNames = new Map([
+    ...sessions.map((session) => [session.courseId, session.courseName] as const),
+    ...catalogNames.entries(),
+  ]);
   const totalPraktikan = new Set(assignments
-    .filter((assignment) => assignment.role === 'praktikan' && typeof assignment.uid === 'string' && assignment.uid)
+    .filter((assignment) => inScope(assignment.courseId) && assignment.role === 'praktikan' && typeof assignment.uid === 'string' && assignment.uid)
     .map((assignment) => assignment.uid)).size;
+  const keyword = search.trim().toLowerCase();
+  const activity = sessions.flatMap((session) => {
+    const status = getSessionStatus(session, new Date(now));
+    const labName = labNames.get(session.labId) ?? session.room ?? '';
+    const searchText = `${labName} ${session.courseName ?? ''}`.toLowerCase();
+    if (status === 'closed' || !inScope(session.courseId) || !searchText.includes(keyword)) return [];
+    return [{ id: session.id, status, labName, courseName: session.courseName, className: session.className,
+      time: `${session.dateLabel ?? ''} · ${session.timeRange ?? ''}`, start: getSessionSchedule(session)?.start.getTime() ?? Infinity }];
+  }).sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || a.start - b.start);
 
   const firstName = profile?.name?.split(' ')[0] || 'Aslab';
 
@@ -90,6 +122,14 @@ export default function AslabDashboardScreen() {
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Ringkasan Lab</Text>
           </View>
+          <View style={styles.filters}>
+            {['', ...courseIds].map((id) => (
+              <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: courseId === id }}
+                onPress={() => setCourseId(id)} style={[styles.filter, courseId === id && styles.filterSelected]}>
+                <Text style={styles.filterText}>{id ? courseNames.get(id) || id : 'Semua mata kuliah'}</Text>
+              </Pressable>
+            ))}
+          </View>
 
           <View style={styles.dateCard}>
             <View style={styles.dateIconBg}>
@@ -111,6 +151,21 @@ export default function AslabDashboardScreen() {
               <Text style={styles.statLabel}>Praktikan</Text>
             </View>
           </View>
+        </View>
+        <View style={styles.schedule}>
+          <View style={styles.sectionHeader}><Text style={styles.sectionTitle}>Aktivitas Lab</Text></View>
+          {sessionsLoading || sessionsError || !activity.length ? (
+            <Text style={styles.dateSubText}>{sessionsError ?? (sessionsLoading ? 'Memuat sesi...' : 'Tidak ada sesi aktif atau mendatang yang cocok.')}</Text>
+          ) : activity.slice(0, 8).map((item) => (
+            <View key={item.id} style={styles.dateCard}>
+              <View style={styles.dateIconBg}><Ionicons name="calendar-outline" size={20} color="#FFFFFF" /></View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dateText}>{item.labName} · {item.status === 'open' ? 'Berlangsung' : 'Mendatang'}</Text>
+                <Text style={styles.dateSubText}>{item.courseName} · {item.className}</Text>
+                <Text style={styles.dateSubText}>{item.time}</Text>
+              </View>
+            </View>
+          ))}
         </View>
       </ScrollView>
     </View>
@@ -169,6 +224,10 @@ const styles = StyleSheet.create({
   quickIconBg: { width: 46, height: 46, borderRadius: 14, backgroundColor: '#E8EDF5', alignItems: 'center', justifyContent: 'center' },
   quickLabel: { fontSize: 12, fontWeight: '600', color: authColors.ink, textAlign: 'center' },
   schedule: { paddingHorizontal: 24, paddingTop: 24 },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  filter: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 12, backgroundColor: '#FFFFFF' },
+  filterSelected: { backgroundColor: '#DCE8FD' },
+  filterText: { color: authColors.navy, fontSize: 12, fontWeight: '700' },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   sectionTitle: { fontSize: 20, fontWeight: '800', color: authColors.ink },
   dateCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#E8EDF5', padding: 14, borderRadius: 16, marginBottom: 16 },

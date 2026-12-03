@@ -4,7 +4,7 @@ import { HomeIllustration } from '@/components/home-illustration';
 import { NotificationBell } from '@/components/notification-bell';
 import { QuickIllustration, type QuickKind } from '@/components/quick-menu-illustrations';
 import { useAuth } from '@/context/auth-context';
-import { createSession, subscribeAssistantSessions } from '@/services/assistant-service';
+import { createSessions, subscribeAssistantSessions } from '@/services/assistant-service';
 import { todayLabel as formatTodayLabel, greeting } from '@/utils/home-format';
 import { dayStartMs, sessionMs } from '@/utils/schedule';
 import { getSessionStatus } from '@/utils/session-status';
@@ -274,11 +274,7 @@ export function AsistenHome() {
         visible={showAddModal}
         mode="create"
         onClose={() => setShowAddModal(false)}
-        onSubmit={async (data) => {
-          // Error sengaja tidak ditelan di sini: modal yang menampilkannya
-          // dan menghentikan pengulangan kalau ada sesi yang gagal tersimpan.
-          await createSession(data, profile?.name || 'Asisten');
-        }}
+        onSubmit={async (items, requestId) => { await createSessions(items, requestId); }}
       />
     </View>
   );

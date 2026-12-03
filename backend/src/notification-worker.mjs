@@ -226,13 +226,13 @@ async function sessionRecipients(db, session) {
   return [...new Set(assignments.docs.map((assignment) => assignment.data().uid).filter(Boolean))];
 }
 
-async function publishSessionChange(db, before, session) {
+async function publishSessionChange(db, before, session, activityId) {
   const opened = before.status !== 'open' && session.status === 'open';
   const oldSchedule = scheduleValues(before);
   const newSchedule = scheduleValues(session);
   const scheduleChanged = oldSchedule.some((value, index) => value !== newSchedule[index]);
   const updated = !opened && before.status === 'upcoming'
-    && session.status === 'upcoming' && scheduleChanged;
+    && session.status === 'upcoming' && (activityId || (!session.scheduleActivityId && scheduleChanged));
   if (!opened && !updated) return;
   const recipients = await sessionRecipients(db, session);
   const start = newSchedule[0]
@@ -241,7 +241,7 @@ async function publishSessionChange(db, before, session) {
   for (const recipientId of recipients) {
     const eventId = opened
       ? `session_opened_${eventIdPart(session.id)}_${eventIdPart(recipientId)}`
-      : `session_updated_${eventIdPart(session.id)}_${eventIdPart(recipientId)}_${eventIdPart(toMillis(session.updatedAt) || newSchedule.join('_'))}`;
+      : `session_updated_${eventIdPart(session.id)}_${eventIdPart(recipientId)}_${eventIdPart(activityId || toMillis(session.updatedAt) || newSchedule.join('_'))}`;
     await writeActivityEvent(db, {
       eventId,
       type: opened ? 'session_opened' : 'session_updated',
@@ -284,12 +284,13 @@ export async function recoverNotificationEvents(db, options = {}) {
   const stateSnapshot = await stateRef.get();
   const since = stateSnapshot.exists
     ? Math.max(0, toMillis(stateSnapshot.data().lastScannedAt) - RECOVERY_OVERLAP_MS)
-    : now;
+    : Math.max(0, now - RECOVERY_OVERLAP_MS);
   const sinceDate = new Date(since);
-  const [openedSessions, updatedSessions, decisions] = await Promise.all([
+  const [openedSessions, updatedSessions, decisions, scheduleUpdates] = await Promise.all([
     db.collection('sessions').where('openedAt', '>=', sinceDate).get(),
     db.collection('sessions').where('updatedAt', '>=', sinceDate).get(),
     db.collection('permissionRequests').where('decidedAt', '>=', sinceDate).get(),
+    db.collection('notificationActivity').where('published', '==', false).limit(50).get(),
   ]);
   const openedSessionIds = new Set(openedSessions.docs.map((snapshot) => snapshot.id));
   const sessionsById = new Map([
@@ -320,6 +321,12 @@ export async function recoverNotificationEvents(db, options = {}) {
     if (['approved', 'rejected'].includes(request.status) && request.decidedAt) {
       decisionJobs.push(publishPermissionChange(db, { status: 'pending' }, request));
     }
+  }
+  for (const snapshot of scheduleUpdates.docs) {
+    const entry = snapshot.data();
+    sessionJobs.push(publishSessionChange(db, { status: 'upcoming' }, {
+      ...entry.session, updatedAt: entry.createdAt,
+    }, snapshot.id).then(() => db.collection('notificationActivity').doc(snapshot.id).set({ published: true }, { merge: true })));
   }
   await Promise.all([...sessionJobs, ...decisionJobs]);
   await stateRef.set({ lastScannedAt: new Date(now) }, { merge: true });
@@ -428,7 +435,7 @@ export function startNotificationWorker(db, options = {}) {
     listen('users', async (id, before, user) => {
       const oldTokens = Array.isArray(before.fcmTokens) ? before.fcmTokens : [];
       const tokens = Array.isArray(user.fcmTokens) ? user.fcmTokens.filter(isFcmToken) : [];
-      if (tokens.length === 0 || tokens.length === oldTokens.filter(isFcmToken).length) return;
+      if (!tokens.some((token) => !oldTokens.includes(token))) return;
       for (const eventId of pendingEventsByRecipient.get(id) ?? []) process(eventId);
     }),
   ];

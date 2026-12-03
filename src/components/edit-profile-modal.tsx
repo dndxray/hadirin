@@ -74,6 +74,7 @@ export function EditProfileModal({ visible, showNim, initial, onClose, onSave }:
   }
 
   const cleanEmail = email.trim().toLowerCase();
+  const nimLocked = Boolean(initial.nim?.trim());
   const emailChanged = cleanEmail !== initial.email.trim().toLowerCase();
   const passwordChanged = newPassword.length > 0;
   const needCurrentPassword = emailChanged || passwordChanged;
@@ -89,7 +90,7 @@ export function EditProfileModal({ visible, showNim, initial, onClose, onSave }:
     if (clean.length < MIN_NAME) return setError(`Nama minimal ${MIN_NAME} karakter.`);
     if (clean.length > MAX_NAME) return setError(`Nama maksimal ${MAX_NAME} karakter.`);
 
-    const nimChanged = showNim && nim.trim() !== (initial.nim ?? '');
+    const nimChanged = showNim && !nimLocked && nim.trim() !== (initial.nim ?? '');
     if (nimChanged) {
       const invalid = validateNim(nim);
       if (invalid) return setError(invalid);
@@ -212,17 +213,24 @@ export function EditProfileModal({ visible, showNim, initial, onClose, onSave }:
                 maxLength={MAX_NAME}
               />
               {showNim ? (
-                <AuthField
-                  label="NIM"
-                  icon="card-outline"
-                  value={nim}
-                  onChangeText={(v) => { setNim(v); clearError(); }}
-                  editable={!busy}
-                  placeholder="14 angka"
-                  keyboardType="number-pad"
-                  autoCorrect={false}
-                  maxLength={14}
-                />
+                <View style={{ gap: 6 }}>
+                  <AuthField
+                    label="NIM"
+                    icon="card-outline"
+                    value={nim}
+                    onChangeText={(v) => { setNim(v); clearError(); }}
+                    editable={!busy && !nimLocked}
+                    placeholder="14 angka"
+                    keyboardType="number-pad"
+                    autoCorrect={false}
+                    maxLength={14}
+                  />
+                  {nimLocked ? (
+                    <Text style={styles.hint}>
+                      NIM yang sudah tersimpan terkunci. Hubungi pengelola jika perlu perbaikan.
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
             </View>
 

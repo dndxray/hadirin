@@ -1,6 +1,8 @@
 # Sprint 2 — Caesar
 
-Pembaruan terbaru (NIM, UI Riwayat, izin dalam detail, dan koreksi integrasi Firebase): lihat [firebase-nim-setup.md](firebase-nim-setup.md). Bagian berikut adalah catatan implementasi awal; perintah uji UI terbaru ada pada dokumen pembaruan.
+**Status dokumen: arsip kontribusi/implementasi awal Sprint 2.** Nama branch, route, kontrak awal, perintah, dan hasil tes di bawah berlaku pada snapshot pengerjaannya, bukan otomatis main setelah merge. Jangan mengeksekusi setup, fixture, atau deployment dari arsip ini sebagai langkah memahami proyek.
+
+Rujukan aktif ada pada [indeks dokumentasi](README.md): [Database/NIM](database-firestore.md), [Firebase dan setup](firebase-dan-setup.md), [Integrasi dan alur](integrasi-dan-alur.md), serta [Kondisi proyek](kondisi-proyek.md). Gambaran tugas seluruh kelompok tersedia pada [Sprint 2 umum](sprint-2.md).
 
 Branch: `feature/caesar-sprint-2`, berdasarkan `origin/main` commit `67b3d01` (sudah mencakup autentikasi dan kelas Dinda).
 

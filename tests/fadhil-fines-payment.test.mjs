@@ -96,6 +96,7 @@ test('SRS-57: batas keterlambatan on_time sebelum/tepat batas dan late 1ms sesud
   assert.equal(evaluateTimeliness(exactDeadline + 1000, startMs, graceMinutes).timeliness, 'late');
   assert.equal(resolveGraceMinutes({ graceMinutes: undefined }, { graceMinutes: 5 }), 5);
   assert.equal(resolveScheduledStartMs({ scheduledStartAt: startMs }), startMs);
+  assert.equal(resolveScheduledStartMs({ dateLabel: 'Senin, 30 November 2026', timeRange: '08.00–10.00 WIB' }), startMs);
 });
 
 test('SRS-58 & SRS-59: presensi late membuat tepat 1 tagihan + event, on_time dan izin disetujui tidak buat tagihan', async () => {

@@ -4,6 +4,8 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { collection, onSnapshot } from 'firebase/firestore';
 
 import { authColors } from '@/components/auth-ui';
+import { useAuth } from '@/context/auth-context';
+import { useAslabScopes } from '@/hooks/use-aslab-scopes';
 import { db } from '@/lib/firebase';
 
 type Course = { id: string; name: string };
@@ -15,6 +17,8 @@ type Props = {
 };
 
 export function CoursePicker({ value, onChange, error }: Props) {
+  const { profile } = useAuth();
+  const scopes = useAslabScopes(profile?.role === 'aslab' ? profile.uid : undefined);
   const [courses, setCourses] = useState<Course[]>([]);
   const [open, setOpen] = useState(false);
 
@@ -30,7 +34,8 @@ export function CoursePicker({ value, onChange, error }: Props) {
   return () => unsub();
 }, []);
 
-  const selected = courses.find((c) => c.id === value);
+  const available = courses.filter((course) => scopes.courseIds.includes(course.id));
+  const selected = available.find((c) => c.id === value);
 
   return (
     <View>
@@ -48,12 +53,12 @@ export function CoursePicker({ value, onChange, error }: Props) {
           <View style={styles.sheet}>
             <Text style={styles.sheetTitle}>Pilih Mata Kuliah</Text>
             <ScrollView style={{ maxHeight: 300 }}>
-              {courses.length === 0 ? (
+              {available.length === 0 ? (
                 <Text style={{ textAlign: 'center', color: authColors.muted, marginVertical: 20 }}>
-                  Belum ada data mata kuliah.
+                  {scopes.error ?? (scopes.loading ? 'Memuat mata kuliah...' : 'Belum ada mata kuliah dalam cakupan akunmu.')}
                 </Text>
               ) : (
-                courses.map((c) => (
+                available.map((c) => (
                   <Pressable
                     key={c.id}
                     style={styles.item}

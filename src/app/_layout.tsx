@@ -42,7 +42,11 @@ function RootNavigator() {
           <Stack.Screen name="detail-sesi" />
           <Stack.Screen name="izin" />
           <Stack.Screen name="jadwal" options={{ animation: 'none' }} />
+          <Stack.Screen name="jadwalasisten" />
+          <Stack.Screen name="keuangan-detail/[billId]" />
           <Stack.Screen name="lab-management" />
+          <Stack.Screen name="pending" />
+          <Stack.Screen name="riwayat-izin" />
           <Stack.Screen name="tagihan" />
           <Stack.Screen name="tagihan/[billId]" />
         </Stack.Protected>

@@ -128,67 +128,6 @@ async function rememberRole(role: Role) {
   await AsyncStorage.setItem(ACTIVE_ROLE_KEY, role);
 }
 
-async function addRoleToAccount(
-  email: string,
-  password: string,
-  role: Role,
-  nim?: string,
-): Promise<Profile> {
-  if (role === 'aslab') {
-    throw new Error('Peran Aslab tidak dapat didaftarkan secara mandiri.');
-  }
-
-  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-  const base = await fetchProfile(cred.user.uid);
-
-  if (!base) {
-    await signOut(auth);
-    throw new Error('Profil akun tidak ditemukan.');
-  }
-
-  if (hasMatchingRole(base.roles, role)) {
-    await signOut(auth);
-    throw new Error(
-      isAssistantRole(role)
-        ? 'Akun ini sudah terdaftar sebagai asisten.'
-        : 'Akun ini sudah terdaftar sebagai praktikan.',
-    );
-  }
-
-  if (role === 'praktikan' && !base.nim) {
-    const invalid = validateNim(nim ?? '');
-    if (invalid) {
-      await signOut(auth);
-      throw new Error(invalid);
-    }
-  }
-
-  const roles = [...base.roles, role];
-  const patch: Record<string, unknown> = {
-    roles,
-    approvalStatus: isAssistantRole(role) ? 'pending' : 'approved',
-  };
-  if (role === 'praktikan' && !base.nim && nim) patch.nim = normalizeNim(nim);
-
-  try {
-    await updateDoc(doc(db, 'users', base.uid), patch);
-  } catch (error) {
-    await signOut(auth).catch(() => {});
-    throw error;
-  }
-
-  const next: Profile = {
-    ...base,
-    role,
-    roles,
-    approvalStatus: patch.approvalStatus as 'pending' | 'approved',
-    ...(typeof patch.nim === 'string' ? { nim: patch.nim } : {}),
-  };
-
-  await rememberRole(role);
-  return next;
-}
-
 export function authErrorMessage(error: unknown): string {
   const code = (error as { code?: string })?.code ?? '';
   const msg = (error as { message?: string })?.message ?? '';
@@ -279,20 +218,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
       authAction.current = 'register';
       sessionRevision.current++;
       try {
-        let cred;
-
-        try {
-          cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        } catch (error) {
-          if ((error as { code?: string })?.code !== 'auth/email-already-in-use') throw error;
-          const added = await addRoleToAccount(email, password, role, nim);
-          setProfile(added);
-          return added;
-        }
+        const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
 
         const data: Omit<Profile, 'uid'> = {
           name: name.trim(),
-          email: email.trim(),
+          email: email.trim().toLowerCase(),
           role,
           roles: [role],
           ...(role === 'praktikan' ? { nim: normalizeNim(nim!) } : {}),
@@ -339,9 +269,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
           throw new Error('Akun ini belum terdaftar sebagai Aslab. Hubungi pengelola untuk penetapan peran.');
         }
         if (isAssistantRole(role)) {
-          throw new Error('Akun ini belum terdaftar sebagai asisten. Tambahkan peran asisten lewat halaman Daftar.');
+          throw new Error('Akun ini belum terdaftar sebagai asisten. Hubungi pengelola untuk penetapan peran.');
         }
-        throw new Error('Akun ini belum terdaftar sebagai praktikan. Tambahkan peran praktikan lewat halaman Daftar.');
+        throw new Error('Akun ini belum terdaftar sebagai praktikan. Pilih peran yang terdaftar atau hubungi pengelola.');
       }
 
       const next: Profile = { ...(await syncProfileEmail(user, base)), role };

@@ -42,7 +42,6 @@ function Notice({ icon, title, text, tone = 'danger', actionLabel, onAction, dis
 
 export function LabMap() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [granted, setGranted] = useState(false);
   const [issue, setIssue] = useState<'denied' | 'servicesOff' | 'unavailable' | null>(null);
   const [checking, setChecking] = useState(false);
   const [userCoord, setUserCoord] = useState<Coord | null>(null);
@@ -51,14 +50,13 @@ export function LabMap() {
   const { labs, status: labsStatus, retry: retryLabs } = useLabs();
   
   const selectedLab = labs.find((lab) => lab.id === selectedId) ?? null;
-  const { sessions, loading: loadingSessions, error: sessionsError } = useLabSessions(selectedLab?.name);
+  const { sessions, loading: loadingSessions, error: sessionsError, retry: retrySessions } = useLabSessions(selectedLab);
 
   const locate = useCallback(async () => {
     setChecking(true);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') { setGranted(false); setIssue('denied'); return; }
-      setGranted(true);
+      if (status !== 'granted') { setIssue('denied'); return; }
       const servicesOn = await Location.hasServicesEnabledAsync();
       if (!servicesOn) { setIssue('servicesOff'); return; }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
@@ -80,12 +78,13 @@ export function LabMap() {
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
       try {
         if (typeof event.data === 'string') {
           const data = JSON.parse(event.data);
           if (data.type === 'markerClick') { setSelectedId(data.id); } else if (data.type === 'mapClick') { setSelectedId(null); }
         }
-      } catch (e) {}
+      } catch { /* Pesan dari peta harus berupa JSON. */ }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
@@ -100,9 +99,6 @@ export function LabMap() {
     const timer = setTimeout(updateMapData, 500);
     return () => clearTimeout(timer);
   }, [updateMapData]);
-
-  const initialLabs = JSON.stringify(labs);
-  const initialUser = userCoord ? JSON.stringify(userCoord) : 'null';
 
   const mapHtml = `
     <!DOCTYPE html>
@@ -151,7 +147,7 @@ export function LabMap() {
           if (e.data && e.data.type === 'UPDATE_MAP') { window.updateMapData(e.data.labs, e.data.user); }
         });
 
-        window.updateMapData(${initialLabs}, ${initialUser});
+        window.updateMapData([], null);
       </script>
     </body>
     </html>
@@ -166,6 +162,7 @@ export function LabMap() {
       <iframe
         ref={iframeRef}
         srcDoc={mapHtml}
+        onLoad={updateMapData}
         style={{ width: '100%', height: '100%', border: 'none' }}
         title="Peta Laboratorium"
       />
@@ -174,7 +171,7 @@ export function LabMap() {
         {labsMessage ? <Notice icon={labsMessage.icon} title={labsMessage.title} text={labsMessage.text} actionLabel="Coba lagi" onAction={retryLabs} /> : null}
         {showEmpty ? <Notice icon="information-circle-outline" tone="info" title="Belum ada laboratorium" text="Belum ada laboratorium yang terdaftar." /> : null}
       </View>
-      {selectedLab ? <LabInfoSheet lab={selectedLab} sessions={sessions} loading={loadingSessions} error={sessionsError} onClose={() => setSelectedId(null)} /> : null}
+      {selectedLab ? <LabInfoSheet lab={selectedLab} sessions={sessions} loading={loadingSessions} error={sessionsError} onRetry={retrySessions} onClose={() => setSelectedId(null)} /> : null}
     </View>
   );
 }

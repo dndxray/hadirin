@@ -2,7 +2,7 @@ import { AsistenSessionCard } from '@/components/asisten-session-card';
 import { authColors } from '@/components/auth-ui';
 import { BackButton } from '@/components/back-button';
 import { useAuth } from '@/context/auth-context';
-import { createSession, subscribeAssistantSessions } from '@/services/assistant-service';
+import { createSessions, subscribeAssistantSessions } from '@/services/assistant-service';
 import { sessionMs } from '@/utils/schedule';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useRouter } from 'expo-router';
@@ -288,14 +288,7 @@ export default function JadwalAsistenScreen() {
         visible={showAddModal}
         mode="create"
         onClose={() => setShowAddModal(false)}
-        onSubmit={async (data) => {
-          try {
-            await createSession(data, profile?.name || 'Asisten');
-            setShowAddModal(false);
-          } catch (error: any) {
-            alert(error.message);
-          }
-        }}
+        onSubmit={async (items, requestId) => { await createSessions(items, requestId); }}
       />
     </View>
   );

@@ -1,12 +1,9 @@
-import { collection, getDocs } from 'firebase/firestore';
-
-import { db } from '@/lib/firebase';
+import { lookupPlacementProfiles } from '@/services/profile-directory';
 import type {
   EnrichedLabAssignment,
   PlacementPreviewRow,
   PlacementRole,
 } from '@/types/lab-assignment';
-import { hasRole } from '@/utils/roles';
 
 export type RawPlacementCsvRow = {
   rowNumber: number;
@@ -14,6 +11,7 @@ export type RawPlacementCsvRow = {
   name: string;
   email: string;
   edited?: boolean;
+  skipped?: boolean;
 };
 
 export type UserLookupDirectory = {
@@ -105,25 +103,22 @@ export function parsePlacementCsv(text: string, role: PlacementRole): RawPlaceme
   });
 }
 
-export async function loadUserLookupDirectory(): Promise<UserLookupDirectory> {
-  const snap = await getDocs(collection(db, 'users'));
+export async function loadUserLookupDirectory(courseId: string, role: PlacementRole, identifiers: string[]): Promise<UserLookupDirectory> {
+  const profiles = await lookupPlacementProfiles(courseId, role, identifiers);
   const byNim: UserLookupDirectory['byNim'] = new Map();
   const byEmail: UserLookupDirectory['byEmail'] = new Map();
 
-  snap.forEach((docSnap) => {
-    const data = docSnap.data();
-    const uid = docSnap.id;
-    const name = String(data.name ?? 'Pengguna');
-    const email = String(data.email ?? '').trim().toLowerCase();
-    const nim = typeof data.nim === 'string' ? data.nim.trim() : '';
+  profiles.forEach(({ uid, name, email: rawEmail, nim: rawNim }) => {
+    const email = rawEmail?.trim().toLowerCase() ?? '';
+    const nim = rawNim.trim().toUpperCase();
 
-    if (hasRole(data, 'praktikan') && nim) {
+    if (role === 'praktikan' && nim) {
       const existing = byNim.get(nim);
       if (existing) byNim.set(nim, { ...existing, duplicate: true });
       else byNim.set(nim, { uid, name, email });
     }
 
-    if (hasRole(data, 'asprak') && email) {
+    if (role === 'asprak' && email) {
       const existing = byEmail.get(email);
       if (existing) byEmail.set(email, { ...existing, duplicate: true });
       else byEmail.set(email, { uid, name, email });
@@ -152,7 +147,7 @@ export function validatePlacementRows(params: {
   }
 
   return rows.map((row) => {
-    const key = role === 'praktikan' ? row.identifier.trim() : row.identifier.trim().toLowerCase();
+    const key = role === 'praktikan' ? row.identifier.trim().toUpperCase() : row.identifier.trim().toLowerCase();
 
     if (!key) {
       return {
@@ -227,6 +222,33 @@ export function validatePlacementRows(params: {
       };
     }
 
+    if (currentPlacement) {
+      return {
+        rowNumber: row.rowNumber,
+        identifier: key,
+        name: matched.name,
+        email: matched.email,
+        uid: matched.uid,
+        status: 'error',
+        message: 'Akun sudah punya penempatan lain di mata kuliah ini. Gunakan menu Pindah agar perubahan tercatat.',
+        edited: row.edited,
+      };
+    }
+
+    if (row.skipped) {
+      return {
+        rowNumber: row.rowNumber,
+        identifier: key,
+        name: matched.name,
+        email: matched.email,
+        uid: matched.uid,
+        status: 'skip',
+        message: 'Dilewati secara manual sebelum simpan.',
+        edited: row.edited,
+        skipped: true,
+      };
+    }
+
     if (row.edited) {
       return {
         rowNumber: row.rowNumber,
@@ -235,9 +257,7 @@ export function validatePlacementRows(params: {
         email: matched.email,
         uid: matched.uid,
         status: 'diedit',
-        message: currentPlacement
-          ? 'Baris diedit — akan memperbarui penempatan lama.'
-          : 'Baris diedit & siap disimpan.',
+        message: 'Baris diedit & siap disimpan.',
         edited: true,
       };
     }
@@ -249,9 +269,7 @@ export function validatePlacementRows(params: {
       email: matched.email,
       uid: matched.uid,
       status: 'valid',
-      message: currentPlacement
-        ? 'Siap diperbarui ke penempatan baru.'
-        : 'Valid & siap ditempatkan.',
+      message: 'Valid & siap ditempatkan.',
     };
   });
 }
