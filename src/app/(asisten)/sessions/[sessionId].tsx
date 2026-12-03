@@ -31,6 +31,7 @@ import {
   ensureSessionQrToken,
   subscribeSessionAttendances,
 } from '../../../../src/services/assistant-service';
+import { getSessionSchedule, isSessionFinished } from '../../../../src/utils/session-status';
 
 // Aturan token sama dengan parseAttendanceQr di utils/attendance-location.ts
 const QR_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
@@ -193,6 +194,13 @@ export default function SessionDetailScreen() {
     session.timeRange || `${session.startTime || ''} - ${session.endTime || ''}`;
   const displayKelas = session.className || session.kelas;
 
+  const nowDate = new Date();
+  const schedule = getSessionSchedule(session);
+  const canReopenClosed =
+    isSessionClosed(session.status)
+    && !isSessionFinished(session, nowDate)
+    && (!schedule || nowDate >= schedule.start);
+
   const getEmptyStateText = () => {
     if (isSessionUpcoming(session.status)) {
       return {
@@ -332,9 +340,28 @@ export default function SessionDetailScreen() {
         )}
 
         {isSessionClosed(session.status) && (
-          <View style={styles.endedCard}>
-            <Text style={styles.endedText}>Sesi telah ditutup</Text>
-          </View>
+          canReopenClosed ? (
+            <Pressable
+              disabled={busy}
+              style={[
+                styles.button,
+                styles.actionButton,
+                { backgroundColor: theme.colors.green },
+                busy && { opacity: 0.6 },
+              ]}
+              onPress={() => setShowConfirmOpen(true)}
+            >
+              {busy ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.buttonText}>Buka Kembali Sesi</Text>
+              )}
+            </Pressable>
+          ) : (
+            <View style={styles.endedCard}>
+              <Text style={styles.endedText}>Sesi telah ditutup</Text>
+            </View>
+          )
         )}
       </View>
 
@@ -411,9 +438,13 @@ export default function SessionDetailScreen() {
 
       <ConfirmModal
         visible={showConfirmOpen}
-        title="Buka Sesi"
-        message={`Buka sesi ${session.courseName} — Kelas ${displayKelas}? Praktikan akan dapat melakukan presensi.`}
-        confirmLabel={busy ? 'Membuka...' : 'Buka'}
+        title={isSessionClosed(session.status) ? 'Buka Kembali Sesi' : 'Buka Sesi'}
+        message={
+          isSessionClosed(session.status)
+            ? `Jam praktikum ${session.courseName} — Kelas ${displayKelas} masih berjalan. Buka kembali sesi ini agar praktikan dapat presensi?`
+            : `Buka sesi ${session.courseName} — Kelas ${displayKelas}? Praktikan akan dapat melakukan presensi.`
+        }
+        confirmLabel={busy ? 'Membuka...' : isSessionClosed(session.status) ? 'Buka Kembali' : 'Buka'}
         confirmColor="green"
         onConfirm={handleOpenSession}
         onCancel={() => !busy && setShowConfirmOpen(false)}

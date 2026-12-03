@@ -146,6 +146,7 @@ test('presensi yang ditulis ketika backend mati diproses satu kali setelah worke
 
 test('pusat radius tidak berpindah ketika lab diubah setelah sesi dibuka', async () => {
   await addFixtureRoster();
+  await admin.doc('sessions/open').update({ status: 'closed' });
   await openScheduledSession(admin, 'assistant', 'ready');
   await assertSucceeds(updateDoc(doc(db('aslab-ppk'), 'labs', 'lab-a'), { latitude: -7.08 }));
   const ref = doc(db(), 'attendance', 'ready_caesar');
@@ -475,6 +476,49 @@ test('jadwal bersamaan, perubahan jadwal, dan sesi berulang menolak bentrok seca
   await assert.rejects(saveScheduledSessions(admin, 'outsider', a, scheduleClock), /belum disetujui/);
 });
 
+test('sesi mingguan memetakan peserta dan sinkron dengan penempatan serta tolak bentrok lintas lab per Asprak', async () => {
+  await addFixtureRoster();
+  await admin.doc('courses/basdat').set({ name: 'Basdat' });
+  await admin.doc('classes/basdat-a').set({ courseId: 'basdat', name: 'Kelas A' });
+  await admin.doc('labs/lab-basdat').set({ ...lab, courseId: 'basdat', name: 'Lab Basdat' });
+  await admin.doc('labAssignments/basdat_asprak_assistant').set({ uid: 'assistant', role: 'asprak', courseId: 'basdat', labId: 'lab-basdat' });
+  const week0 = futureSession(2, 4);
+  const week1 = { ...futureSession(2, 4), startMs: week0.startMs + 7 * 24 * HOUR, endMs: week0.endMs + 7 * 24 * HOUR };
+  const scheduled = await saveScheduledSessions(admin, 'assistant', {
+    input: [week0, week1],
+    requestId: 'weekly-mapped',
+  }, scheduleClock);
+  assert.equal(scheduled.ids.length, 2);
+  for (const sessionId of scheduled.ids) {
+    const data = (await admin.doc(`sessions/${sessionId}`).get()).data();
+    assert.deepEqual(data.participantIds, ['caesar', 'other']);
+    assert.equal(data.participantSnapshots.length, 2);
+  }
+  const visibleToPraktikan = await assertSucceeds(getDocs(query(
+    collection(db('caesar'), 'sessions'),
+    where('participantIds', 'array-contains', 'caesar'),
+  )));
+  for (const sessionId of scheduled.ids) {
+    assert.equal(visibleToPraktikan.docs.some((item) => item.id === sessionId), true);
+  }
+  // Asprak yang sama tidak boleh menjadwalkan sesi pada jam bentrok meski di lab & matkul berbeda
+  await assert.rejects(saveScheduledSessions(admin, 'assistant', {
+    input: [futureSession(3, 5, { courseId: 'basdat', classId: 'basdat-a', labId: 'lab-basdat' })],
+    requestId: 'cross-lab-conflict',
+  }, scheduleClock), /bentrok/);
+  // Memindahkan praktikan memperbarui participantIds pada sesi upcoming
+  await movePlacement(admin, 'aslab-ppk', { assignmentId: 'ppk_praktikan_other', toLabId: 'lab-b' });
+  for (const sessionId of scheduled.ids) {
+    assert.deepEqual((await admin.doc(`sessions/${sessionId}`).get()).data().participantIds, ['caesar']);
+  }
+  // Menambah penempatan baru memperbarui sesi upcoming target secara otomatis
+  await admin.doc('users/outsider').update({ role: 'praktikan' });
+  await savePlacements(admin, 'aslab-ppk', [{ uid: 'outsider', role: 'praktikan', courseId: 'ppk', classId: 'a', labId: 'lab-a' }]);
+  for (const sessionId of scheduled.ids) {
+    assert.deepEqual((await admin.doc(`sessions/${sessionId}`).get()).data().participantIds.sort(), ['caesar', 'outsider']);
+  }
+});
+
 test('backend menutup sesi yang waktu akhirnya lewat saat aplikasi tidak dibuka', async () => {
   assert.equal(await expireScheduledSessions(admin), 1);
   assert.equal((await admin.doc('sessions/expired-open').get()).get('status'), 'closed');
@@ -567,11 +611,33 @@ test('SRS-55: buka sesi menyalin radius/grace dari lab dan hanya pada jam terjad
   await addFixtureRoster();
   await assert.rejects(openScheduledSession(admin, 'moved-asprak', 'ready'), /dikelola Asprak lain/);
   await assert.rejects(openScheduledSession(admin, 'assistant', 'upcoming'), /jam terjadwal/);
+  // Masih ada sesi "open" aktif di lab-a / milik assistant → tidak boleh ada >1 sesi aktif bersamaan
+  await assert.rejects(openScheduledSession(admin, 'assistant', 'ready'), /sedang aktif/);
+  await admin.doc('sessions/open').update({ status: 'closed' });
+  // Sesi lain milik Asprak yang sama di lab berbeda yang masih aktif juga menolak pembukaan sesi kedua
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'sessions', 'other-lab-open'), sessionDoc('open', -HOUR, HOUR, { labId: 'lab-b' }));
+  });
+  await assert.rejects(openScheduledSession(admin, 'assistant', 'ready'), /sedang aktif/);
+  await admin.doc('sessions/other-lab-open').update({ status: 'closed' });
+  // Sesi open yang sudah melewati jam selesainya (expired-open) ditutup otomatis saat sesi baru dibuka
   await openScheduledSession(admin, 'assistant', 'ready');
   const opened = (await getDoc(ref())).data();
   assert.equal(opened.status, 'open');
   assert.equal(opened.attendanceRadiusMeters, lab.radiusMeters);
   assert.deepEqual(opened.participantIds, ['caesar', 'other']);
+  assert.equal((await admin.doc('sessions/expired-open').get()).get('status'), 'closed');
+  // Tutup sementara lalu buka kembali selama rentang jam masih berjalan; openedAt awal dipertahankan
+  const firstOpenedAt = opened.openedAt.toMillis();
+  await assertSucceeds(updateDoc(ref(), closePayload()));
+  assert.equal((await getDoc(ref())).data().status, 'closed');
+  await openScheduledSession(admin, 'assistant', 'ready');
+  const reopened = (await getDoc(ref())).data();
+  assert.equal(reopened.status, 'open');
+  assert.equal(reopened.openedAt.toMillis(), firstOpenedAt);
+  assert.equal('closedAt' in reopened, false);
+  // Sesi closed yang jamnya sudah berakhir tetap ditolak saat coba dibuka kembali
+  await assert.rejects(openScheduledSession(admin, 'assistant', 'closed'), /melewati jam selesai/);
 });
 
 test('SRS-55: Asprak yang sudah tidak ditempatkan di lab tidak bisa membuka sesi', async () => {
