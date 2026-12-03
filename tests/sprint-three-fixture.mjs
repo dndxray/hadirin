@@ -59,7 +59,7 @@ try {
       await updateDoc(doc(db, 'sessions', 's3-live'), { status: mode === 'close' ? 'closed' : 'open' });
     } else if (mode === 'verify') {
       const attendance = await getDoc(doc(db, 'attendance', `s3-live_${account.localId}`));
-      if (!attendance.exists() || attendance.data().method !== 'location' || !attendance.data().location?.point) {
+      if (!attendance.exists() || attendance.data().method !== 'qr' || !attendance.data().location?.point) {
         throw new Error('Expected stored attendance with location evidence.');
       }
       const outside = await getDoc(doc(db, 'attendance', `s3-outside_${account.localId}`));

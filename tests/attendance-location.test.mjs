@@ -7,7 +7,8 @@ const lab = { id: 'lab-a', courseId: 'ppk', graceMinutes: 0, name: 'Lab A', lati
 const now = 1_800_000_000_000;
 const position = { latitude: lab.latitude, longitude: lab.longitude, accuracy: 5, timestamp: now };
 const session = { id: 'sesi-a', status: 'open', qrToken: '0123456789abcdef' };
-const evidence = { position, method: 'location' };
+const validQr = { type: 'hadirin.attendance', version: 1, sessionId: session.id, token: session.qrToken };
+const evidence = { position, method: 'qr', qr: validQr };
 
 test('Haversine: pusat lab nol, jarak satu derajat dan antimeridian benar', () => {
   assert.equal(api.distanceMeters(position, lab), 0);
@@ -40,10 +41,11 @@ test('lokasi lama, masa depan, akurasi buruk, null, dan mock ditolak', () => {
   }
   assert.throws(() => api.assessPosition({ ...position, accuracy: 26 }, lab, 25, now));
 });
-test('presensi mensyaratkan open dan evidence lokasi', () => {
+test('presensi mensyaratkan open, QR valid, dan evidence lokasi', () => {
   assert.equal(api.validateCheckIn(session, lab, evidence, now).inside, true);
   for (const status of ['closed', 'upcoming', 'OPEN', undefined]) assert.throws(() => api.validateCheckIn({ ...session, status }, lab, evidence, now));
   assert.throws(() => api.validateCheckIn(session, lab, undefined, now));
+  assert.throws(() => api.validateCheckIn(session, lab, { position, method: 'location' }, now), /QR sesi/);
   assert.throws(() => api.validateCheckIn(session, lab, { ...evidence, position: { ...position, latitude: 1 } }, now));
 });
 test('presensi mewajibkan pembukaan Asprak, jadwal aktif, dan menghormati penutupan manual', () => {
@@ -75,6 +77,6 @@ test('QR tidak membypass lokasi dan harus cocok dengan sesi/token terkini', () =
   for (const changes of [{ sessionId: 'other' }, { token: 'another_valid_token' }]) {
     assert.throws(() => api.validateCheckIn(session, lab, { ...evidence, method: 'qr', qr: { ...qr, ...changes } }, now));
   }
-  assert.throws(() => api.validateCheckIn(session, lab, { ...evidence, method: 'qr' }, now));
+  assert.throws(() => api.validateCheckIn(session, lab, { position, method: 'qr' }, now));
   assert.throws(() => api.validateCheckIn(session, lab, { ...evidence, method: 'qr', qr, position: { ...position, latitude: 0 } }, now));
 });

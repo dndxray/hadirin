@@ -20,9 +20,16 @@ const HOUR = 60 * MIN;
 const session = { courseName: 'PPK', className: 'A', dateLabel: '12 November 2026', timeRange: '13.00–15.00 WIB', room: 'Lab', assistantName: 'Fadhil' };
 const lab = { name: 'Lab Uji', latitude: -7.05, longitude: 110.44, radiusMeters: 100, courseId: 'ppk', graceMinutes: 15 };
 const ts = (offsetMs) => firestore.Timestamp.fromMillis(Date.now() + offsetMs);
-const evidence = () => ({ method: 'location', position: { latitude: lab.latitude, longitude: lab.longitude, accuracy: 5, timestamp: Date.now() } });
+const validQr = (sessionId = 'open', token = '0123456789abcdef') => ({
+  type: 'hadirin.attendance', version: 1, sessionId, token,
+});
+const evidence = (sessionId = 'open') => ({
+  method: 'qr',
+  qr: validQr(sessionId),
+  position: { latitude: lab.latitude, longitude: lab.longitude, accuracy: 5, timestamp: Date.now() },
+});
 const attendance = (uid = 'caesar', sessionId = 'open') => ({ sessionId, practitionerId: uid, checkedInAt: serverTimestamp(), session,
-  labId: 'lab-a', method: 'location', location: { point: new firestore.GeoPoint(lab.latitude, lab.longitude), accuracy: 5, observedAt: firestore.Timestamp.now() } });
+  labId: 'lab-a', method: 'qr', qrToken: '0123456789abcdef', location: { point: new firestore.GeoPoint(lab.latitude, lab.longitude), accuracy: 5, observedAt: firestore.Timestamp.now() } });
 const permission = (uid = 'caesar', sessionId = 'open') => ({ sessionId, practitionerId: uid, createdAt: serverTimestamp(), session, reason: 'Saya sedang sakit dan perlu beristirahat.', status: 'pending', ai: { status: 'pending' } });
 const db = (uid = 'caesar') => env.authenticatedContext(uid).firestore();
 
@@ -200,7 +207,7 @@ test('SRS-28: radius sesi lebih kecil ditegakkan service dan rules', async () =>
     await updateDoc(doc(context.firestore(), 'sessions', 'open'), { attendanceRadiusMeters: 20 });
   });
   const position = { ...evidence().position, latitude: lab.latitude + 0.0003 };
-  await assert.rejects(service(db()).recordParticipation('open', undefined, { method: 'location', position }), /luar radius/);
+  await assert.rejects(service(db()).recordParticipation('open', undefined, { method: 'qr', qr: validQr(), position }), /luar radius/);
   await assertFails(setDoc(doc(db(), 'attendance', 'open_caesar'), {
     ...attendance(), location: { ...attendance().location, point: new firestore.GeoPoint(position.latitude, position.longitude) },
   }));
@@ -215,17 +222,20 @@ test('SRS-28: lab belum dikonfigurasi dan bukti lokasi hilang tidak boleh fallba
   await assertFails(setDoc(doc(db(), 'attendance', 'open_caesar'), attendance()));
 });
 
-test('SRS-31: QR benar tersimpan dengan validasi lokasi; QR salah atau dirotasi ditolak', async () => {
+test('SRS-31: QR benar tersimpan dengan validasi lokasi; metode tanpa QR atau token salah ditolak', async () => {
   const ref = doc(db(), 'attendance', 'open_caesar');
+  const { qrToken: _omitted, ...withoutQr } = attendance();
+  await assertFails(setDoc(ref, { ...withoutQr, method: 'location' }));
+  await assert.rejects(service(db()).recordParticipation('open', undefined, { method: 'location', position: evidence().position }), /QR sesi/);
   await assertFails(setDoc(ref, { ...attendance(), method: 'qr', qrToken: 'wrong_token_value' }));
-  const qr = { type: 'hadirin.attendance', version: 1, sessionId: 'open', token: '0123456789abcdef' };
+  const qr = validQr();
   await assert.rejects(service(db()).recordParticipation('open', undefined, { ...evidence(), method: 'qr', qr: { ...qr, sessionId: 'upcoming' } }), /tidak sesuai/);
   await assertSucceeds(service(db()).recordParticipation('open', undefined, { ...evidence(), method: 'qr', qr }));
   assert.equal((await getDoc(ref)).data().method, 'qr');
 });
 
 test('SRS-31: kode QR tidak melewati status, radius, maupun antiduplikasi', async () => {
-  const qr = { type: 'hadirin.attendance', version: 1, sessionId: 'open', token: '0123456789abcdef' };
+  const qr = validQr();
   await assert.rejects(service(db()).recordParticipation('open', undefined, { method: 'qr', qr,
     position: { ...evidence().position, latitude: 0 } }), /luar radius/);
   const results = await Promise.allSettled([

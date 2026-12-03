@@ -199,9 +199,10 @@ service cloud.firestore {
         && location.observedAt >= request.time - duration.value(30, 's')
         && location.observedAt <= request.time + duration.value(5, 's')
         && location.point.distance(latlng.value(lab.latitude, lab.longitude)) <= radius
-        && (data.method == 'location' && !('qrToken' in data)
-          || data.method == 'qr' && s.qrToken is string
-            && s.qrToken.matches('^[A-Za-z0-9_-]{16,128}$') && data.qrToken == s.qrToken);
+        && data.method == 'qr'
+        && s.qrToken is string
+        && s.qrToken.matches('^[A-Za-z0-9_-]{16,128}$')
+        && data.qrToken == s.qrToken;
     }
 
     // --- KOLEKSI SESI (SRS-55 & SRS-61) ---
