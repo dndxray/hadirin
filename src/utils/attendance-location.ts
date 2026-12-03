@@ -87,7 +87,7 @@ export function parseAttendanceQr(raw: string): AttendanceQr {
   }
   return { type: value.type, version: value.version, sessionId: value.sessionId, token: value.token };
 }
-// Layar dan transaksi memanggil validator ini untuk metode lokasi maupun QR.
+// Layar dan transaksi memanggil validator ini: lokasi dalam radius lab dan QR sesi wajib valid.
 export function validateCheckIn(
   session: { id: string; attendanceRadiusMeters?: number; qrToken?: string } & Record<string, any>,
   lab: Lab,
@@ -100,15 +100,16 @@ export function validateCheckIn(
   if (status !== 'open' || (session.status !== 'open' && !getSessionSchedule(session))) {
     throw new Error('Sesi belum dibuka. Presensi bisa dilakukan setelah jam mulai.');
   }
-  if (!evidence?.position || !['location', 'qr'].includes(evidence.method)) {
+  if (!evidence?.position) {
     throw new Error('Lokasi perangkat wajib diperiksa sebelum presensi.');
+  }
+  if (evidence.method !== 'qr' || !evidence.qr) {
+    throw new Error('QR sesi dari asisten wajib dipindai sebelum presensi.');
   }
   const result = assessPosition(evidence.position, lab, sessionRadius(session, lab), now);
   if (!result.inside) throw new Error(`Kamu di luar radius lab (${Math.ceil(result.distance)} m; batas ${result.radius} m). Mendekatlah ke lab lalu coba lagi.`);
-  if (evidence.method === 'qr') {
-    const qr = evidence.qr && parseAttendanceQr(JSON.stringify(evidence.qr));
-    if (!qr || qr.sessionId !== session.id) throw new Error('QR tidak sesuai dengan sesi yang dipilih.');
-    if (!session.qrToken || qr.token !== session.qrToken) throw new Error('QR sudah tidak berlaku. Pindai QR terbaru dari asisten.');
-  }
+  const qr = parseAttendanceQr(JSON.stringify(evidence.qr));
+  if (qr.sessionId !== session.id) throw new Error('QR tidak sesuai dengan sesi yang dipilih.');
+  if (!session.qrToken || qr.token !== session.qrToken) throw new Error('QR sudah tidak berlaku. Pindai QR terbaru dari asisten.');
   return result;
 }

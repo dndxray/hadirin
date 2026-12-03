@@ -156,16 +156,34 @@ function SelectedSession({ session }: { session: CloudSession }) {
   const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
   const [scanner, setScanner] = useState(false);
-  const [qr, setQr] = useState<AttendanceQr | null>(null);
   const [phase, setPhase] = useState<AttendanceModalPhase>('closed');
   const [now, setNow] = useState(Date.now);
+  const [resumeCount, setResumeCount] = useState(0);
   const lock = useRef(false);
+  const locatingRef = useRef(false);
+  const autoLocatedRef = useRef(false);
   const alive = useRef(true);
   const focused = useRef(false);
   const locationRequest = useRef<AbortController | null>(null);
 
   // Status dihitung dari jam, di-refresh tiap 5 detik lewat `now`
   const liveStatus = getSessionStatus(session, new Date(now));
+
+  // Cek awal mengisi indikator lokasi dan mengaktifkan tombol Scan QR.
+  const locate = useCallback(async () => {
+    if (lock.current || locatingRef.current) return;
+    locatingRef.current = true;
+    setLocating(true); setPosition(null); setLocationError(null); setError(null);
+    try {
+      locationRequest.current = new AbortController();
+      const next = await acquireDevicePosition(locationRequest.current.signal);
+      if (alive.current) { setPosition(next); setNow(Date.now()); }
+    } catch (failure) { if (alive.current) setLocationError((failure as Error).message); }
+    finally {
+      locatingRef.current = false;
+      if (alive.current) setLocating(false);
+    }
+  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -180,13 +198,16 @@ function SelectedSession({ session }: { session: CloudSession }) {
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'background') {
         if (timer) { clearInterval(timer); timer = undefined; }
-        locationRequest.current?.abort(); setPosition(null); setScanner(false);
-      } else if (state === 'active') { tick(); startTimer(); }
+        locationRequest.current?.abort();
+        autoLocatedRef.current = false;
+        setPosition(null); setScanner(false);
+      } else if (state === 'active') { tick(); startTimer(); setResumeCount((c) => c + 1); }
     });
     return () => {
       focused.current = false;
       if (timer) clearInterval(timer);
       appState.remove(); locationRequest.current?.abort();
+      autoLocatedRef.current = false;
       setScanner(false); setPosition(null); setPhase('closed');
     };
   }, []));
@@ -207,20 +228,17 @@ function SelectedSession({ session }: { session: CloudSession }) {
   } catch (failure) { assessmentError = (failure as Error).message; }
   const available = !loading && !stateError && !cached && !!labState.lab && !labState.loading && !labState.error
     && radius > 0 && liveStatus === 'open' && !attended && !requested;
-  const canSubmit = available && !!assessment?.inside && !busy && !locating;
-  // Cek awal mengisi indikator lokasi dan membantu menentukan apakah tombol siap dipakai.
-  async function locate() {
-    if (lock.current || locating) return;
-    setLocating(true); setPosition(null); setLocationError(null); setError(null);
-    try {
-      locationRequest.current = new AbortController();
-      const next = await acquireDevicePosition(locationRequest.current.signal);
-      if (alive.current) { setPosition(next); setNow(Date.now()); }
-    } catch (failure) { if (alive.current) setLocationError((failure as Error).message); }
-    finally { if (alive.current) setLocating(false); }
-  }
-  // Konfirmasi mengambil lokasi baru sebelum presensi disimpan.
-  async function submit() {
+  const canScanQr = available && !!assessment?.inside && !busy && !locating;
+
+  // Otomatis periksa lokasi di latar belakang begitu halaman & data lab siap.
+  useEffect(() => {
+    if (!labState.lab || labState.loading || loading || attended || requested || autoLocatedRef.current) return;
+    autoLocatedRef.current = true;
+    void locate();
+  }, [labState.lab, labState.loading, loading, attended, requested, resumeCount, locate]);
+
+  // Setelah QR dipindai, ambil posisi terkini dan langsung validasi QR + lokasi lalu simpan presensi.
+  async function submit(scannedQr: AttendanceQr) {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(null); setLocationError(null);
     try {
@@ -229,7 +247,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
       const current = await acquireDevicePosition(locationRequest.current.signal);
       if (!alive.current || AppState.currentState === 'background') return;
       setPosition(current); setNow(Date.now());
-      const evidence = { position: current, method: qr ? 'qr' as const : 'location' as const, ...(qr ? { qr } : {}) };
+      const evidence = { position: current, method: 'qr' as const, qr: scannedQr };
       validateCheckIn(session, labState.lab, evidence);
       await checkIn(session.id, evidence); // Tunggu Firestore sebelum menampilkan sukses.
       if (alive.current && focused.current) setPhase('success');
@@ -237,18 +255,20 @@ function SelectedSession({ session }: { session: CloudSession }) {
       if (alive.current) {
         setPhase('closed');
         setError(failure instanceof LocationAccessError ? failure.message : (failure as { code?: string })?.code === 'permission-denied'
-          ? 'Server menolak presensi. Periksa ulang lokasi, status sesi, dan kepesertaan; minta asisten memeriksa Rules bila masalah berlanjut.'
+          ? 'Server menolak presensi. Periksa ulang lokasi, QR, status sesi, dan kepesertaan; minta asisten memeriksa Rules bila masalah berlanjut.'
           : firebaseErrorMessage(failure));
       }
     } finally { lock.current = false; if (alive.current) setBusy(false); }
   }
 
   const sc = STATUS_COLOR[liveStatus] ?? STATUS_COLOR.upcoming;
-  const locationChip = assessment
-    ? assessment.inside
-      ? { text: `Di dalam radius · ${Math.ceil(assessment.distance)} m`, bg: '#E6F6EC', fg: '#166534' }
-      : { text: `Di luar radius · ${Math.ceil(assessment.distance)} m`, bg: '#FFF3D6', fg: '#92400E' }
-    : { text: 'Lokasi belum diperiksa', bg: '#EEF1F6', fg: '#64748B' };
+  const locationChip = locating
+    ? { text: 'Memeriksa lokasi…', bg: '#EEF1F6', fg: '#64748B' }
+    : assessment
+      ? assessment.inside
+        ? { text: `Di dalam radius · ${Math.ceil(assessment.distance)} m`, bg: '#E6F6EC', fg: '#166534' }
+        : { text: `Di luar radius · ${Math.ceil(assessment.distance)} m`, bg: '#FFF3D6', fg: '#92400E' }
+      : { text: 'Lokasi belum terverifikasi', bg: '#EEF1F6', fg: '#64748B' };
 
   return (
     <View style={styles.details}>
@@ -356,14 +376,26 @@ function SelectedSession({ session }: { session: CloudSession }) {
             {locationError || assessmentError ? (
               <Text accessibilityRole="alert" style={styles.error}>{locationError || assessmentError}</Text>
             ) : null}
-            <Action
-              label={locating ? 'Mencari lokasi…' : 'Periksa lokasi'}
-              icon="location-outline"
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={locating ? 'Sedang memeriksa lokasi' : 'Periksa ulang lokasi'}
               disabled={busy || locating || !labState.lab}
-              loading={locating}
               onPress={() => void locate()}
-              secondary
-            />
+              style={({ pressed }) => [
+                styles.refreshLocationBtn,
+                (busy || locating || !labState.lab) && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              {locating ? (
+                <ActivityIndicator size="small" color={authColors.navy} />
+              ) : (
+                <Ionicons name="refresh-outline" size={16} color={authColors.navy} />
+              )}
+              <Text style={styles.refreshLocationText}>
+                {locating ? 'Memeriksa lokasi…' : 'Periksa ulang lokasi'}
+              </Text>
+            </Pressable>
             {(locationError || assessmentError) && Platform.OS !== 'web' ? (
               <Action
                 label="Buka pengaturan perangkat"
@@ -379,37 +411,24 @@ function SelectedSession({ session }: { session: CloudSession }) {
           </View>
 
           <View style={styles.actions}>
-            {qr ? (
-              <Notice text="QR sesi berhasil dibaca. Kehadiran belum tersimpan; tekan Konfirmasi presensi QR untuk melanjutkan validasi lokasi." />
-            ) : null}
-            {qr ? (
-              <Action label="Hapus hasil QR" icon="close-outline" secondary disabled={busy} onPress={() => setQr(null)} />
-            ) : null}
             {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
             <Action
-              label={busy ? 'Memvalidasi dan menyimpan…' : qr ? 'Konfirmasi presensi QR' : 'Presensi sekarang'}
-              icon="checkmark-circle-outline"
-              disabled={!canSubmit}
-              loading={busy}
-              onPress={() => setPhase('confirm')}
-            />
-            <Action
-              label={qr ? 'Pindai ulang QR sesi' : 'Pindai QR dari asisten'}
+              label={busy ? 'Memvalidasi dan menyimpan…' : locating ? 'Memeriksa lokasi…' : 'Scan QR untuk Presensi'}
               icon="qr-code-outline"
-              secondary
-              disabled={!available || busy || locating}
+              disabled={!canScanQr}
+              loading={busy || locating}
               onPress={() => { setError(null); setScanner(true); }}
             />
           </View>
         </>
       ) : null}
-      {/* Modal memanggil submit setelah tombol konfirmasi ditekan. */}
+      {/* Modal menampilkan hasil presensi setelah QR + lokasi tersimpan. */}
       <AttendanceConfirmationModal
         session={session}
         phase={phase}
         busy={busy}
         onClose={() => { if (!busy) setPhase('closed'); }}
-        onConfirm={() => void submit()}
+        onConfirm={() => {}}
         onViewHistory={() => { setPhase('closed'); router.push('/explore'); }}
       />
       <Modal visible={scanner} animationType="slide" onRequestClose={() => setScanner(false)}>
@@ -430,8 +449,7 @@ function SelectedSession({ session }: { session: CloudSession }) {
                         setError('QR sudah tidak berlaku. Minta QR terbaru kepada asisten.');
                         return;
                       }
-                      setQr(value); // Simpan hasil scan di layar untuk konfirmasi.
-                      setError(null);
+                      void submit(value);
                     }}
                   />
                 </Suspense>
@@ -598,6 +616,17 @@ const styles = StyleSheet.create({
   },
   actionText: { fontSize: 15, lineHeight: 22, fontWeight: '700', flexShrink: 1, textAlign: 'center' },
   secondary: { backgroundColor: '#E8EDF7' },
+  refreshLocationBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#EEF3FA',
+  },
+  refreshLocationText: { color: authColors.navy, fontSize: 13, fontWeight: '700' },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.75 },
 
