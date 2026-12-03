@@ -2,6 +2,7 @@ import {
   Timestamp,
   collection,
   deleteField,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -382,6 +383,18 @@ export async function updateSession(sessionId: string, input: Partial<SessionInp
       }
       throw fbError;
     }
+  }
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  if (!auth.currentUser) throw new Error('Autentikasi diperlukan untuk menghapus sesi.');
+  try {
+    await deleteDoc(doc(db, 'sessions', sessionId));
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'permission-denied') {
+      throw new Error('Sesi hanya dapat dihapus oleh penanggung jawab sebelum sesi dibuka.');
+    }
+    throw error;
   }
 }
 
