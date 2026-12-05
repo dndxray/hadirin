@@ -4,24 +4,24 @@
     "appVersionSource": "remote"
   },
   "build": {
-    "firebase-sprint4": {
+    "firebase-final": {
       "env": {
-        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyBGR35qj37R1TlluBzWn-oncwyjK03K_Uc",
-        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "hadirin-sprint4.firebaseapp.com",
-        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "hadirin-sprint4",
-        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "hadirin-sprint4.firebasestorage.app",
-        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "983257359565",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:983257359565:web:40a8462842cdfe5d5e7584"
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "<apiKey>",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "hadirin-final.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "hadirin-final",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "<storageBucket>",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "<messagingSenderId>",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "<appId yang berbentuk 1:...:web:...>"
       }
     },
     "development": {
-      "extends": "firebase-sprint4",
+      "extends": "firebase-final",
       "environment": "development",
       "developmentClient": true,
       "distribution": "internal"
     },
     "preview": {
-      "extends": "firebase-sprint4",
+      "extends": "firebase-final",
       "environment": "preview",
       "distribution": "internal",
       "android": {
@@ -29,7 +29,7 @@
       }
     },
     "production": {
-      "extends": "firebase-sprint4",
+      "extends": "firebase-final",
       "environment": "production",
       "autoIncrement": true
     }
