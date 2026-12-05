@@ -49,6 +49,10 @@ firestore-debug.log
 ui-debug.log
 .impeccable/
 service-account.json
+old-service-account.json
+users.json
+*firebase-adminsdk*.json
 
 # personal study guides
 /belajar/
+

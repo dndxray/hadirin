@@ -1,21 +1,21 @@
 {
   "project_info": {
-    "project_number": "983257359565",
-    "project_id": "hadirin-sprint4",
-    "storage_bucket": "hadirin-sprint4.firebasestorage.app"
+    "project_number": "765022327176",
+    "project_id": "hadirin-final",
+    "storage_bucket": "hadirin-final.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:983257359565:android:17cf7630f29fc3d75e7584",
+        "mobilesdk_app_id": "1:765022327176:android:44e4970ef0740ac711aa3d",
         "android_client_info": {
-          "package_name": "com.dindaisyrn.hadirin"
+          "package_name": "com.elza.hadirinfinal"
         }
       },
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyCmsl_hW18Z7f4r1YnQViv4YU9XwNkWxjM"
+          "current_key": "AIzaSyDq9hV_u4EEhdeYI1bImDj5phVCO6K9ePc"
         }
       ],
       "services": {

@@ -1,24 +1,28 @@
 /* global Buffer */
+import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 
 import { processAttendanceRecord, startAttendanceWorker } from './src/attendance-processor.mjs';
 import { deleteEmptyLab, expireScheduledSessions, movePlacement, openScheduledSession, savePlacements, saveScheduledSessions } from './src/lab-operations.mjs';
 import { startNotificationWorker } from './src/notification-worker.mjs';
-import { lookupPlacementAccounts, readAslabBillAttempts, readRelatedProfiles } from './src/user-directory.mjs';
 import {
   createOrResumeCheckout,
   handleMidtransWebhook,
   syncBillPaymentStatus,
 } from './src/payment-processor.mjs';
+import { lookupPlacementAccounts, readAslabBillAttempts, readRelatedProfiles } from './src/user-directory.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
+
+// Interval pengecekan sesi kedaluwarsa. Dinaikkan dari 30 detik ke 5 menit
+// supaya kuota baca Firestore tidak cepat habis saat development.
+const EXPIRY_INTERVAL_MS = 300_000;
 
 function loadEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return;
@@ -115,7 +119,9 @@ async function authenticateBearer(req, adminAuth) {
   }
   try {
     return await adminAuth.verifyIdToken(match[1].trim());
-  } catch {
+  } catch (cause) {
+    // Log alasan sebenarnya supaya mudah dilacak (project salah, token kedaluwarsa, jam tidak akurat).
+    console.warn('[Hadirin Backend] verifyIdToken gagal:', cause?.code, cause?.message);
     const err = new Error('Sesi autentikasi tidak valid atau sudah kedaluwarsa.');
     err.statusCode = 401;
     throw err;
@@ -145,7 +151,7 @@ export function createBackendHandler({ db, adminAuth, midtransConfig, fineAmount
       if (req.method === 'GET' && pathname === '/health') {
         sendJson(res, 200, {
           ok: true,
-          service: 'hadirin-sprint4-backend',
+          service: 'hadirin-final-backend',
           midtransMode: midtransConfig.isProduction ? 'production' : 'sandbox',
         });
         return;
@@ -280,6 +286,7 @@ export function createBackendHandler({ db, adminAuth, midtransConfig, fineAmount
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   initFirebaseAdmin();
+  console.log('[Hadirin Backend] Firebase project:', getApps()[0].options.projectId);
   const db = getFirestore();
   const adminAuth = getAuth();
   const port = Number(process.env.PORT) || 8787;
@@ -302,10 +309,10 @@ if (isDirectRun) {
     if (expiring) return;
     expiring = true;
     try { await expireScheduledSessions(db); }
-    catch (error) { console.warn('[Hadirin] Sinkronisasi sesi berakhir akan diulang.', error.code ?? error.name); }
+    catch (error) { console.warn('[Hadirin] Sinkronisasi sesi berakhir akan diulang.', error.code ?? error.name, error.message); }
     finally { expiring = false; }
   }
-  const expiryTimer = setInterval(expireSessions, 30_000);
+  const expiryTimer = setInterval(expireSessions, EXPIRY_INTERVAL_MS);
   expiryTimer.unref();
   void expireSessions();
   server.on('close', stopNotifications);
